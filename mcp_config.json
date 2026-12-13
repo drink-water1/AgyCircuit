@@ -1,0 +1,18 @@
+{
+  "mcpServers": {
+    "agycircuit": {
+      "command": "python",
+      "args": [
+        "-X",
+        "utf8",
+        "-u",
+        "${PLUGIN_ROOT}/scripts/start.py"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "PYTHONUTF8": "1",
+        "PYTHONDONTWRITEBYTECODE": "1"
+      }
+    }
+  }
+}

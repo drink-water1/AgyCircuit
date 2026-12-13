@@ -1,0 +1,11 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agycircuit",
+  "displayName": "AgyCircuit",
+  "version": "1.0.0",
+  "description": "适用于 Antigravity 桌面 App 的图形化多 Agent 编排插件。",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 AgyCircuit 看板"
+  ]
+}

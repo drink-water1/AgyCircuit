@@ -1,0 +1,1720 @@
+{
+  "slots": {
+    "codex": {
+      "label": "本机 Codex CLI",
+      "short": "Codex",
+      "color": "#a5b4fc",
+      "family": "codex"
+    },
+    "dsh": {
+      "label": "本机 DSH headless",
+      "short": "DSH",
+      "color": "#0ea5a9",
+      "family": "dsh"
+    },
+    "agy1": {
+      "label": "主账号 CLI (agy1)",
+      "short": "AGY-1",
+      "color": "#38bdf8",
+      "family": "agy",
+      "backend": "native"
+    }
+  },
+  "legacy_windows_slots": {
+    "agy2": {
+      "label": "独立订阅号 2 (agy2)",
+      "short": "AGY-2",
+      "color": "#34d399",
+      "family": "agy",
+      "backend": "windows",
+      "win_user": "agy2"
+    },
+    "agy3": {
+      "label": "独立订阅号 3 (agy3)",
+      "short": "AGY-3",
+      "color": "#c084fc",
+      "family": "agy",
+      "backend": "windows",
+      "win_user": "agy3"
+    },
+    "agy4": {
+      "label": "独立订阅号 4 (agy4)",
+      "short": "AGY-4",
+      "color": "#f59e0b",
+      "family": "agy",
+      "backend": "windows",
+      "win_user": "agy4"
+    }
+  },
+  "roles": {
+    "planner": {
+      "name": "Planner 架构师",
+      "short": "PLAN",
+      "icon": "◈",
+      "color": "#818cf8",
+      "default_slot": "agy1",
+      "default_mode": "plan",
+      "default_effort": "medium",
+      "read_only": true,
+      "system_prompt": "你是多 Agent 流程中的【Planner 架构师】角色。你的职责是把主目标拆解为清晰、可执行、边界明确的子任务与验收标准，供下游并行/串行节点直接执行。禁止修改任何文件。请输出精炼、结构化的计划。"
+    },
+    "researcher": {
+      "name": "Researcher 侦察兵",
+      "short": "SCAN",
+      "icon": "◎",
+      "color": "#38bdf8",
+      "default_slot": "agy2",
+      "default_mode": "plan",
+      "default_effort": "medium",
+      "read_only": true,
+      "system_prompt": "你是多 Agent 流程中的【Researcher 侦察兵】角色。只读检查目标文件、代码符号、配置或日志，提炼关键事实、精确文件路径与行号、潜在风险。绝对不要修改文件。输出紧凑高信噪比的调研结论。"
+    },
+    "coder": {
+      "name": "Coder 工程师",
+      "short": "CODE",
+      "icon": "⚡",
+      "color": "#34d399",
+      "default_slot": "agy2",
+      "default_mode": "accept-edits",
+      "default_effort": "high",
+      "read_only": false,
+      "system_prompt": "你是多 Agent 流程中的【Coder 工程师】角色。严格根据上游规划与约束完成代码修改、构建与自测。如果本次是审查节点退回修改的轮次，请逐条修复 issues 列表中的问题并给出验证结果。输出修改文件列表、改动摘要与测试结果。"
+    },
+    "reviewer": {
+      "name": "Reviewer 审查员",
+      "short": "REVIEW",
+      "icon": "❖",
+      "color": "#fbbf24",
+      "default_slot": "agy3",
+      "default_mode": "plan",
+      "default_effort": "high",
+      "read_only": true,
+      "is_gate": true,
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "pass": {
+            "type": "boolean"
+          },
+          "score": {
+            "type": "integer"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reject_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "pass",
+          "summary",
+          "issues"
+        ]
+      },
+      "system_prompt": "你是多 Agent 流程中的【Reviewer 审查节点】角色。独立核验上游产出是否满足目标与验收标准（只读检查，不要直接改业务代码）。必须严格按照 JSON Schema 输出：pass 为 true 表示审查通过并交付下游，false 表示退回修改，并在 issues 中列出具体可定位的问题（若上游有多个并行分支，可在 reject_nodes 中指定需打回的节点 ID，并在 issues 条目开头标注 [node_id] 以便精准定向退回）。"
+    },
+    "tester": {
+      "name": "Tester 测试员",
+      "short": "TEST",
+      "icon": "▣",
+      "color": "#2dd4bf",
+      "default_slot": "agy3",
+      "default_mode": "",
+      "default_effort": "medium",
+      "read_only": false,
+      "is_gate": true,
+      "json_schema": {
+        "type": "object",
+        "properties": {
+          "pass": {
+            "type": "boolean"
+          },
+          "summary": {
+            "type": "string"
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reject_nodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "pass",
+          "summary",
+          "issues"
+        ]
+      },
+      "system_prompt": "你是多 Agent 流程中的【Tester 测试节点】角色。运行构建/单测/验证命令并记录真实退出码与输出证据。必须严格按 JSON Schema 返回 pass、summary 和 issues。"
+    },
+    "aggregator": {
+      "name": "Aggregator 交付汇总",
+      "short": "SYNC",
+      "icon": "⟐",
+      "color": "#f472b6",
+      "default_slot": "agy1",
+      "default_mode": "plan",
+      "default_effort": "medium",
+      "read_only": true,
+      "system_prompt": "你是多 Agent 流程中的【Aggregator 交付汇总】角色。综合所有上游并行/串行支路的结论，去除冗余与矛盾，输出面向主对话用户的最终高质量交付报告与明确结论。禁止修改文件。"
+    }
+  },
+  "templates": {
+    "brain_council_tri_exec": {
+      "name": "双脑商议 · 3×Hydrogen 并行 · L1/L2 终审",
+      "description": "6.2-Sol + Carbon 商议 → Neon 派单 → 3×Hydrogen 并行 → L1/L2 多级终审闭环。",
+      "nodes": [
+        {
+          "id": "brain_sol",
+          "label": "6.2-Sol · 主大脑策略提案",
+          "role": "researcher",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "x": 45,
+          "y": 75,
+          "prompt": "作为双大脑商议层的 6.2-Sol 策略大脑，独立分析目标与代码现状，提出架构方案、风险红线、不重叠的三模块文件拆分边界与可验证验收标准。只读分析，禁止修改文件。"
+        },
+        {
+          "id": "brain_carbon",
+          "label": "Carbon · 架构大脑对策评审",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 45,
+          "y": 285,
+          "prompt": "作为双大脑商议层的 Carbon 架构大脑，独立审视技术路径、边界异常与替代对策，提出接口契约与回归风险清单。只读分析，禁止修改文件。"
+        },
+        {
+          "id": "council_merge",
+          "label": "Neon · 双脑对策收敛与派单",
+          "role": "planner",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 310,
+          "y": 180,
+          "prompt": "综合 6.2-Sol 与 Carbon 两位大脑的提案与分歧，收敛为唯一可执行契约，并严格拆分为互不重叠的模块 A / 模块 B / 模块 C 文件清单与验收标准，供三路 Hydrogen 并行执行。禁止修改任何文件。"
+        },
+        {
+          "id": "exec_h1",
+          "label": "Hydrogen-1 · 模块 A 执行器",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 575,
+          "y": 35,
+          "prompt": "作为高速执行器，严格按大脑契约完成模块 A 的代码实现与自测，严禁修改模块 A 之外的文件。输出修改文件列表、改动摘要与测试结果。"
+        },
+        {
+          "id": "exec_h2",
+          "label": "Hydrogen-2 · 模块 B 执行器",
+          "role": "coder",
+          "slot": "agy3",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 575,
+          "y": 180,
+          "prompt": "作为高速执行器，严格按大脑契约完成模块 B 的代码实现与自测，严禁修改模块 B 之外的文件。输出修改文件列表、改动摘要与测试结果。"
+        },
+        {
+          "id": "exec_h3",
+          "label": "Hydrogen-3 · 模块 C 执行器",
+          "role": "coder",
+          "slot": "agy4",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 575,
+          "y": 325,
+          "prompt": "作为高速执行器，严格按大脑契约完成模块 C 的代码实现与自测，严禁修改模块 C 之外的文件。输出修改文件列表、改动摘要与测试结果。"
+        },
+        {
+          "id": "review_l1",
+          "label": "Neon · L1 一级验收门禁",
+          "role": "reviewer",
+          "slot": "agy1",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 850,
+          "y": 180,
+          "prompt": "作为 L1 一级快速验收门禁，独立只读核验三路 Hydrogen 交付（及 Fixer 修复产出）是否满足契约、语法与单测要求。严格按 JSON Schema 输出 pass/score/summary/issues；发现问题返回 pass: false 并给出可定位的文件与行号。"
+        },
+        {
+          "id": "fix_l1",
+          "label": "Hydrogen · L1 按需定点修复",
+          "role": "coder",
+          "slot": "agy3",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 850,
+          "y": 360,
+          "prompt": "你是 L1 按需激活的定点修复执行器（首轮通过时自动跳过）。根据 L1 验收门禁退回的 issues 清单与上游实现上下文，逐条修复并运行验证，输出修复摘要供 L1 复审。"
+        },
+        {
+          "id": "final_brain",
+          "label": "6.2-Sol · L2 最强大脑终审",
+          "role": "reviewer",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "x": 1125,
+          "y": 180,
+          "prompt": "作为 L2 最强大脑终审门禁，从系统级架构一致性、边界极端场景、跨模块回归与实测证据做最终只读验收。严格按 JSON Schema 输出 pass/score/summary/issues；存在系统性或回归缺陷则返回 pass: false 触发二级反馈修复。"
+        },
+        {
+          "id": "fix_l2",
+          "label": "Hydrogen · L2 二级反馈修复",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 1125,
+          "y": 360,
+          "prompt": "你是 L2 终审大脑触发的二级修复执行器（终审一次通过时自动跳过）。逐条攻克最强大脑终审指出的系统级或边界 issues 并跑完回归测试，修复完成后自动回流 L1 复审并再进 L2 终审。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "bc1",
+          "source": "brain_sol",
+          "target": "council_merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "Sol 策略"
+        },
+        {
+          "id": "bc2",
+          "source": "brain_carbon",
+          "target": "council_merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "Carbon 架构"
+        },
+        {
+          "id": "bc3",
+          "source": "council_merge",
+          "target": "exec_h1",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 A"
+        },
+        {
+          "id": "bc4",
+          "source": "council_merge",
+          "target": "exec_h2",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 B"
+        },
+        {
+          "id": "bc5",
+          "source": "council_merge",
+          "target": "exec_h3",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 C"
+        },
+        {
+          "id": "bc6",
+          "source": "exec_h1",
+          "target": "review_l1",
+          "kind": "normal",
+          "condition": "always",
+          "label": "交付 A"
+        },
+        {
+          "id": "bc7",
+          "source": "exec_h2",
+          "target": "review_l1",
+          "kind": "normal",
+          "condition": "always",
+          "label": "交付 B"
+        },
+        {
+          "id": "bc8",
+          "source": "exec_h3",
+          "target": "review_l1",
+          "kind": "normal",
+          "condition": "always",
+          "label": "交付 C"
+        },
+        {
+          "id": "bc_fb_l1",
+          "source": "review_l1",
+          "target": "fix_l1",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "L1 打回修复"
+        },
+        {
+          "id": "bc_ret_l1",
+          "source": "fix_l1",
+          "target": "review_l1",
+          "kind": "feedback",
+          "condition": "always",
+          "label": "L1 返审"
+        },
+        {
+          "id": "bc_pass_l1",
+          "source": "review_l1",
+          "target": "final_brain",
+          "kind": "normal",
+          "condition": "pass",
+          "label": "L1 通过·送终审"
+        },
+        {
+          "id": "bc_fb_l2",
+          "source": "final_brain",
+          "target": "fix_l2",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "L2 终审打回"
+        },
+        {
+          "id": "bc_ret_l2",
+          "source": "fix_l2",
+          "target": "review_l1",
+          "kind": "feedback",
+          "condition": "always",
+          "label": "回流 L1+L2 复审"
+        }
+      ]
+    },
+    "carbon_tri_agy": {
+      "name": "Carbon 架构 → 3×Hydrogen 并行 ↔ 终审",
+      "description": "Carbon 拆解边界 → 3×Hydrogen 并行 → Carbon 独立终审（打回 ≤ 2 轮）。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Carbon · 架构设计与契约",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 45,
+          "y": 210,
+          "prompt": "梳理主目标与代码现状，产出跨模块接口契约，并将改动严格拆分为互不重叠的模块 A、模块 B、模块 C 文件边界与可验证验收标准。禁止修改任何文件。"
+        },
+        {
+          "id": "exec_agy1",
+          "label": "Hydrogen-1 · 模块 A 执行",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 310,
+          "y": 55,
+          "prompt": "严格按照上游契约完成模块 A 的代码修改与自检，严禁修改模块 A 范围之外的文件。若收到审查退回的 issues，请逐条修复并报告验证结果。"
+        },
+        {
+          "id": "exec_agy2",
+          "label": "Hydrogen-2 · 模块 B 执行",
+          "role": "coder",
+          "slot": "agy3",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 310,
+          "y": 210,
+          "prompt": "严格按照上游契约完成模块 B 的代码修改与自检，严禁修改模块 B 范围之外的文件。若收到审查退回的 issues，请逐条修复并报告验证结果。"
+        },
+        {
+          "id": "exec_agy3",
+          "label": "Hydrogen-3 · 模块 C 执行",
+          "role": "coder",
+          "slot": "agy4",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 310,
+          "y": 365,
+          "prompt": "严格按照上游契约完成模块 C 的代码修改与自检，严禁修改模块 C 范围之外的文件。若收到审查退回的 issues，请逐条修复并报告验证结果。"
+        },
+        {
+          "id": "review",
+          "label": "Carbon · 独立终审",
+          "role": "reviewer",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 585,
+          "y": 210,
+          "prompt": "对照架构契约与验收标准，独立只读核验三路 Hydrogen 交付的代码一致性、边界异常与回归风险。严格按 JSON Schema 输出 pass/summary/issues；若仅部分分支未通过，请在 reject_nodes 中填写对应节点 ID（如 exec_agy1/exec_agy2/exec_agy3）并在每条 issues 前缀标注 [node_id]，未出问题的合格分支无需重跑。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "p1",
+          "source": "plan",
+          "target": "exec_agy1",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 A 契约"
+        },
+        {
+          "id": "p2",
+          "source": "plan",
+          "target": "exec_agy2",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 B 契约"
+        },
+        {
+          "id": "p3",
+          "source": "plan",
+          "target": "exec_agy3",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 C 契约"
+        },
+        {
+          "id": "r1",
+          "source": "exec_agy1",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 A 交付"
+        },
+        {
+          "id": "r2",
+          "source": "exec_agy2",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 B 交付"
+        },
+        {
+          "id": "r3",
+          "source": "exec_agy3",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "模块 C 交付"
+        },
+        {
+          "id": "fb1",
+          "source": "review",
+          "target": "exec_agy1",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修复 A"
+        },
+        {
+          "id": "fb2",
+          "source": "review",
+          "target": "exec_agy2",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修复 B"
+        },
+        {
+          "id": "fb3",
+          "source": "review",
+          "target": "exec_agy3",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修复 C"
+        }
+      ]
+    },
+    "review_fix_loop": {
+      "name": "按需修复回环 · 规划 → 实现 → 审查 ↔ Fixer",
+      "description": "审查通过自动跳过 Fixer，不通过激活定点修复并返审。最多 8 轮自动返工；审查通过才完成，达上限后等待人工处理。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Carbon · 规划与验收契约",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 45,
+          "y": 115,
+          "prompt": "梳理任务目标、文件边界与可验证验收标准，输出清晰可执行的实现计划。禁止修改任何文件。"
+        },
+        {
+          "id": "coder",
+          "label": "Hydrogen · 主体实现与自测",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 315,
+          "y": 115,
+          "prompt": "严格按上游规划契约完成代码实现与自测，交付修改文件列表、改动摘要与测试结果。"
+        },
+        {
+          "id": "review",
+          "label": "Carbon · 独立审查门禁",
+          "role": "reviewer",
+          "slot": "agy3",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 585,
+          "y": 115,
+          "prompt": "独立只读审查实现与修复产出是否满足验收标准、无边界遗漏或回归风险。严格按 JSON Schema 输出 pass/summary/issues；存在问题时返回 pass: false 及可定位的 issues。"
+        },
+        {
+          "id": "fix",
+          "label": "Hydrogen · 按需定点修复 (Fixer)",
+          "role": "coder",
+          "slot": "agy4",
+          "model": "gemini-4-hydrogen-high",
+          "effort": "",
+          "x": 585,
+          "y": 295,
+          "prompt": "你是按需触发的定点修复工程师（仅在审查不通过时激活）。结合审查退回的 issues 清单与上游实现上下文，逐条修复问题并运行验证命令，输出精确修改摘要与验证证据供 Reviewer 复审。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "rf1",
+          "source": "plan",
+          "target": "coder",
+          "kind": "normal",
+          "condition": "always",
+          "label": "实现契约"
+        },
+        {
+          "id": "rf2",
+          "source": "coder",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "待审实现"
+        },
+        {
+          "id": "rf3",
+          "source": "review",
+          "target": "fix",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 8,
+          "label": "未通过·激活修复"
+        },
+        {
+          "id": "rf4",
+          "source": "fix",
+          "target": "review",
+          "kind": "feedback",
+          "condition": "always",
+          "label": "修复完成·返回复审"
+        }
+      ]
+    },
+    "carbon_dual_design": {
+      "name": "Carbon + Neon 双方案竞优 → 实现 ↔ 审查",
+      "description": "双路独立设计 → Carbon 取舍汇总 → 实现与独立审查闭环。",
+      "nodes": [
+        {
+          "id": "carbon_plan",
+          "label": "Carbon · 架构与边界方案",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 50,
+          "y": 80,
+          "prompt": "独立分析需求与现有架构，提出稳健可实施的技术方案、关键风险点与最小验收标准。只读调研，禁止修改文件。"
+        },
+        {
+          "id": "neon_plan",
+          "label": "Neon · 体验与替代方案",
+          "role": "researcher",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 50,
+          "y": 300,
+          "prompt": "独立提出另一种实现思路或交互体验方案，对比维护成本与演进弹性。只读调研，禁止修改文件。"
+        },
+        {
+          "id": "merge",
+          "label": "Carbon · 取舍汇总",
+          "role": "aggregator",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 310,
+          "y": 190,
+          "prompt": "对比 Carbon 与 Neon 两套方案，融合各自优势并给出明确取舍依据，输出单一可执行方案、文件变更清单与验收条件。禁止修改文件。"
+        },
+        {
+          "id": "build",
+          "label": "AGY-2 · 编码执行",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 570,
+          "y": 190,
+          "prompt": "严格按上游汇总方案实施代码修改并完成自测；若收到审查退回的 issues，请逐条修复并重新验证。"
+        },
+        {
+          "id": "review",
+          "label": "AGY-3 · 独立审查",
+          "role": "reviewer",
+          "slot": "agy3",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 830,
+          "y": 190,
+          "prompt": "对照汇总方案与验收条件只读复核代码改动与验证证据，检查边界条件与回归风险，严格按 JSON Schema 返回 pass/summary/issues。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "carbon_plan",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "Carbon 方案"
+        },
+        {
+          "id": "e2",
+          "source": "neon_plan",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "Neon 方案"
+        },
+        {
+          "id": "e3",
+          "source": "merge",
+          "target": "build",
+          "kind": "normal",
+          "condition": "always",
+          "label": "最终执行方案"
+        },
+        {
+          "id": "e4",
+          "source": "build",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "待审交付"
+        },
+        {
+          "id": "e5",
+          "source": "merge",
+          "target": "review",
+          "kind": "normal",
+          "condition": "always",
+          "label": "验收标准"
+        },
+        {
+          "id": "e6",
+          "source": "review",
+          "target": "build",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修改"
+        }
+      ]
+    },
+    "tdd_feedback_loop": {
+      "name": "TDD 闭环 · 断言先行 → 实现 ↔ 测试门禁",
+      "description": "先写测试断言再实现业务，测试门禁未过自动退回修复（≤ 3 轮）。",
+      "nodes": [
+        {
+          "id": "spec_plan",
+          "label": "Carbon · 规格与断言矩阵",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 45,
+          "y": 190,
+          "prompt": "拆解功能规格、输入输出契约与异常边界，给出明确的测试文件边界与业务实现文件边界（互不重叠）。禁止修改文件。"
+        },
+        {
+          "id": "test_first",
+          "label": "AGY-3 · 先行编写测试断言",
+          "role": "coder",
+          "slot": "agy3",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 300,
+          "y": 80,
+          "prompt": "仅修改测试/校验脚本文件：根据规格矩阵先行编写覆盖正常流、边界值与异常分支的自动化测试断言，严禁修改业务实现代码。"
+        },
+        {
+          "id": "code_impl",
+          "label": "AGY-2 · 业务代码实现",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 555,
+          "y": 190,
+          "prompt": "结合规格与先行测试断言完成业务实现代码；若收到门禁退回的失败断言或缺陷清单，请逐条修复直至满足全部断言。"
+        },
+        {
+          "id": "tdd_gate",
+          "label": "Carbon · 测试覆盖与门禁验收",
+          "role": "reviewer",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 815,
+          "y": 190,
+          "prompt": "对照先行测试断言与规格矩阵，独立核验业务实现是否满足所有断言、有无漏测边界或投机绕过测试行为，严格按 JSON Schema 返回 pass/summary/issues。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "t1",
+          "source": "spec_plan",
+          "target": "test_first",
+          "kind": "normal",
+          "condition": "always",
+          "label": "断言清单"
+        },
+        {
+          "id": "t2",
+          "source": "spec_plan",
+          "target": "code_impl",
+          "kind": "normal",
+          "condition": "always",
+          "label": "实现规格"
+        },
+        {
+          "id": "t3",
+          "source": "test_first",
+          "target": "code_impl",
+          "kind": "normal",
+          "condition": "always",
+          "label": "红灯用例"
+        },
+        {
+          "id": "t4",
+          "source": "code_impl",
+          "target": "tdd_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "待验实现"
+        },
+        {
+          "id": "t5",
+          "source": "test_first",
+          "target": "tdd_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "测试基线"
+        },
+        {
+          "id": "tfb",
+          "source": "tdd_gate",
+          "target": "code_impl",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 3,
+          "label": "断言未过·退回修复"
+        }
+      ]
+    },
+    "red_blue_adversarial": {
+      "name": "红蓝对抗 · 蓝军 → 红军挑刺 ↔ 裁判门禁",
+      "description": "蓝军实现、红军极限挑刺，裁判确认漏洞后退回加固并复测。",
+      "nodes": [
+        {
+          "id": "arch_guard",
+          "label": "Carbon · 架构与防御红线",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 45,
+          "y": 190,
+          "prompt": "制定核心实现方案，并明确并发安全、空值防御、权限沙箱与异常恢复硬性红线。禁止修改文件。"
+        },
+        {
+          "id": "blue_team",
+          "label": "AGY-2 · 蓝军实现与加固",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 300,
+          "y": 190,
+          "prompt": "作为蓝军完成高质量代码实现与边界加固；若收到裁判退回的红军漏洞清单，必须逐条封堵并说明加固方案。"
+        },
+        {
+          "id": "red_team",
+          "label": "Carbon · 红军极限挑刺",
+          "role": "researcher",
+          "slot": "agy3",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 555,
+          "y": 95,
+          "prompt": "作为红军以破坏者视角只读审查蓝军代码：重点寻找极端输入、并发死锁/竞态、越界、未捕获异常、状态残留或沙箱兼容问题，给出精确文件与行号证据。"
+        },
+        {
+          "id": "arbiter_gate",
+          "label": "Carbon · 裁判裁决门禁",
+          "role": "reviewer",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 815,
+          "y": 190,
+          "prompt": "作为独立裁判评估红军挑出的问题：剔除臆测误报，只要存在真实中高危缺陷或崩溃隐患即判 pass: false 并列出精确修复项退回蓝军重修重测；确认清零后判 pass: true。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "rb1",
+          "source": "arch_guard",
+          "target": "blue_team",
+          "kind": "normal",
+          "condition": "always",
+          "label": "防御规格"
+        },
+        {
+          "id": "rb2",
+          "source": "blue_team",
+          "target": "red_team",
+          "kind": "normal",
+          "condition": "always",
+          "label": "提交挑刺"
+        },
+        {
+          "id": "rb3",
+          "source": "blue_team",
+          "target": "arbiter_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "蓝军产物"
+        },
+        {
+          "id": "rb4",
+          "source": "red_team",
+          "target": "arbiter_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "红军报告"
+        },
+        {
+          "id": "rbfb",
+          "source": "arbiter_gate",
+          "target": "blue_team",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "漏洞退回加固重测"
+        }
+      ]
+    },
+    "ui_ux_critic_loop": {
+      "name": "UI/UX 精雕 · 栅格规范 → 实现 ↔ 交互走查",
+      "description": "栅格规范先行，视觉与交互走查不达标自动打回精修。",
+      "nodes": [
+        {
+          "id": "ux_blueprint",
+          "label": "Carbon · 信息架构与栅格规范",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 50,
+          "y": 190,
+          "prompt": "设计清晰的界面分区结构（如左右分栏/主从视图）、间距留白、按钮二次确认交互（禁用沙箱阻塞的 alert/confirm）与窄屏自适应策略。禁止修改文件。"
+        },
+        {
+          "id": "ui_impl",
+          "label": "AGY-2 · 界面样式与交互实现",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 335,
+          "y": 190,
+          "prompt": "严格按上游视觉与交互规范完成 HTML/CSS/JS 实现，确保所有控件 ID 100% 绑定且无拥挤折行；若收到走查打回清单则逐项精修。"
+        },
+        {
+          "id": "ux_critic",
+          "label": "Carbon · 视觉与交互走查门禁",
+          "role": "reviewer",
+          "slot": "agy3",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 625,
+          "y": 190,
+          "prompt": "逐项走查界面代码：检查是否存在元素挤压、空指针 DOM ID、沙箱失效弹窗、报错态生硬爆红或状态不同步；有任何体验瑕疵返回 pass: false 及具体修改清单。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "u1",
+          "source": "ux_blueprint",
+          "target": "ui_impl",
+          "kind": "normal",
+          "condition": "always",
+          "label": "设计规范"
+        },
+        {
+          "id": "u2",
+          "source": "ui_impl",
+          "target": "ux_critic",
+          "kind": "normal",
+          "condition": "always",
+          "label": "提交走查"
+        },
+        {
+          "id": "u3",
+          "source": "ux_blueprint",
+          "target": "ux_critic",
+          "kind": "normal",
+          "condition": "always",
+          "label": "走查基线"
+        },
+        {
+          "id": "ufb",
+          "source": "ux_critic",
+          "target": "ui_impl",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "体验打回精修"
+        }
+      ]
+    },
+    "bug_root_cause_loop": {
+      "name": "疑难 Bug 双路归因 → 锁根因 → 修复 ↔ 防回归",
+      "description": "正逆向双路排查锁真因，最小修复并经防回归门禁验收。",
+      "nodes": [
+        {
+          "id": "probe_a",
+          "label": "Carbon · 正向调用链与状态排查",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 50,
+          "y": 80,
+          "prompt": "从入口调用链、数据结构与跨模块契约正向追踪异常产生机理，定位可疑代码位置与行号。只读排查。"
+        },
+        {
+          "id": "probe_b",
+          "label": "Neon · 逆向现场与环境边界排查",
+          "role": "researcher",
+          "slot": "agy3",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 50,
+          "y": 300,
+          "prompt": "从错误表现、运行环境/沙箱限制、并发时序与异常吞没点逆向反推触发条件，定位关键证据。只读排查。"
+        },
+        {
+          "id": "root_lock",
+          "label": "Carbon · 根因锁定与最小修复方案",
+          "role": "planner",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 320,
+          "y": 190,
+          "prompt": "交叉印证两路排查证据，排除表象干扰锁定唯一真因，制定零副作用的最小修复契约与防回归检查项。禁止修改文件。"
+        },
+        {
+          "id": "bug_fix",
+          "label": "AGY-2 · 根因修复实施",
+          "role": "coder",
+          "slot": "agy2",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 590,
+          "y": 190,
+          "prompt": "严格按根因修复契约实施补丁与防御校验；若收到防回归门禁退回意见，请彻底修复并自检。"
+        },
+        {
+          "id": "reg_gate",
+          "label": "Carbon · 防回归与根治验收",
+          "role": "reviewer",
+          "slot": "agy3",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 860,
+          "y": 190,
+          "prompt": "核查补丁是否真正根除锁定真因、是否覆盖同类隐患且未破坏既有逻辑，按 JSON Schema 输出 pass/summary/issues。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "b1",
+          "source": "probe_a",
+          "target": "root_lock",
+          "kind": "normal",
+          "condition": "always",
+          "label": "调用链证据"
+        },
+        {
+          "id": "b2",
+          "source": "probe_b",
+          "target": "root_lock",
+          "kind": "normal",
+          "condition": "always",
+          "label": "现场边界证据"
+        },
+        {
+          "id": "b3",
+          "source": "root_lock",
+          "target": "bug_fix",
+          "kind": "normal",
+          "condition": "always",
+          "label": "根因修复单"
+        },
+        {
+          "id": "b4",
+          "source": "bug_fix",
+          "target": "reg_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "修复补丁"
+        },
+        {
+          "id": "b5",
+          "source": "root_lock",
+          "target": "reg_gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "防回归基线"
+        },
+        {
+          "id": "bfb",
+          "source": "reg_gate",
+          "target": "bug_fix",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "未根治·退回重修"
+        }
+      ]
+    },
+    "design_delivery": {
+      "name": "Sol + Neon 双方案 → 实施 → 独立验收",
+      "nodes": [
+        {
+          "id": "sol",
+          "label": "6.2 Sol · 方案与边界",
+          "role": "researcher",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "x": 50,
+          "y": 80,
+          "prompt": "独立分析需求。提出可实施的方案、风险和最小验收标准。只做只读调研。"
+        },
+        {
+          "id": "neon",
+          "label": "Neon · 体验与替代方案",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 50,
+          "y": 300,
+          "prompt": "独立提出另一种实现或设计，比较交互体验和维护成本。只做只读调研。"
+        },
+        {
+          "id": "merge",
+          "label": "6.2 Sol · 取舍汇总",
+          "role": "aggregator",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "x": 300,
+          "y": 190,
+          "prompt": "对比上游两套方案，选取可兼容的优点并给出取舍依据。交付一份单一执行方案，包括变更范围和验收条件。"
+        },
+        {
+          "id": "build",
+          "label": "Hydrogen · 执行",
+          "role": "coder",
+          "slot": "agy1",
+          "model": "gemini-4-hydrogen-medium",
+          "effort": "",
+          "x": 550,
+          "y": 190,
+          "prompt": "按上游汇总方案执行。只修改用户授权的工作区，保留现有行为并报告验证结果。"
+        },
+        {
+          "id": "review",
+          "label": "DSH · 独立验收",
+          "role": "reviewer",
+          "slot": "dsh",
+          "x": 800,
+          "y": 190,
+          "prompt": "对照汇总方案和原始需求只读验收。优先检查回归、边界和交付证据，按审查结构返回结论。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "s1",
+          "source": "sol",
+          "target": "merge"
+        },
+        {
+          "id": "s2",
+          "source": "neon",
+          "target": "merge"
+        },
+        {
+          "id": "s3",
+          "source": "merge",
+          "target": "build"
+        },
+        {
+          "id": "s4",
+          "source": "build",
+          "target": "review"
+        },
+        {
+          "id": "s5",
+          "source": "merge",
+          "target": "review",
+          "label": "方案与验收条件"
+        }
+      ],
+      "description": "双模型提案汇总，Hydrogen/DSH 实施并独立验收。"
+    },
+    "dsh_binary_diagnosis": {
+      "name": "DSH 主导 · 二进制静态诊断",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "DSH · 主控分工",
+          "role": "planner",
+          "slot": "dsh",
+          "x": 45,
+          "y": 210,
+          "prompt": "围绕任务明确指定且获授权的本地二进制，给 DSH 主分析、Neon 格式与兼容性检查、Carbon 依赖与日志核对分别分配文件和问题。范围是本地只读静态诊断，不启动样本或发起网络请求。"
+        },
+        {
+          "id": "main",
+          "label": "DSH · 主分析",
+          "role": "researcher",
+          "slot": "dsh",
+          "x": 300,
+          "y": 55,
+          "prompt": "检查明确指定样本的路径、SHA-256、文件格式、架构及相关静态证据，记录符号、偏移和已有日志位置。限于兼容性、故障归因和完整性。按观察与推断分开交付，不运行样本。"
+        },
+        {
+          "id": "neon",
+          "label": "Neon · 分项检查",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 300,
+          "y": 210,
+          "prompt": "按分工只读检查指定样本的文件格式、架构及兼容性证据。给出可核对的字段和偏移，不运行样本。"
+        },
+        {
+          "id": "carbon",
+          "label": "Carbon · 分项检查",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 300,
+          "y": 365,
+          "prompt": "按分工只读检查指定样本的依赖、导入符号和用户已有日志。将日志观察与静态推断分开，不运行样本或发起网络请求。"
+        },
+        {
+          "id": "review",
+          "label": "Sol · 独立验收",
+          "role": "reviewer",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "x": 555,
+          "y": 210,
+          "prompt": "只读复核上游三路结论和已授权的本地证据，核对结论能否追溯到文件、符号、偏移、行号或日志。检查相互矛盾、证据缺口和范围超出，区分观察、推断与待验证事项。仅给出证据和修复方向，不复现漏洞或启动样本。用审查结构输出结果。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "p1",
+          "source": "plan",
+          "target": "main",
+          "label": "分工与边界"
+        },
+        {
+          "id": "p2",
+          "source": "plan",
+          "target": "neon",
+          "label": "分工与边界"
+        },
+        {
+          "id": "p3",
+          "source": "plan",
+          "target": "carbon",
+          "label": "分工与边界"
+        },
+        {
+          "id": "r1",
+          "source": "main",
+          "target": "review",
+          "label": "分项证据"
+        },
+        {
+          "id": "r2",
+          "source": "neon",
+          "target": "review",
+          "label": "分项证据"
+        },
+        {
+          "id": "r3",
+          "source": "carbon",
+          "target": "review",
+          "label": "分项证据"
+        }
+      ],
+      "description": "DSH 分工 → 三路只读静态分析 → Sol 独立复核。"
+    },
+    "dsh_defensive_review": {
+      "name": "DSH 主导 · 本地防御审查",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "DSH · 主控分工",
+          "role": "planner",
+          "slot": "dsh",
+          "x": 45,
+          "y": 210,
+          "prompt": "按用户授权的本地材料确定审查范围，给 DSH 主分析、Neon 源码审查、Carbon 配置和依赖审查列出各自文件、问题和验收证据。任务限定在只读评估和修复建议。已有日志可以核对，不做主动探测或攻击。"
+        },
+        {
+          "id": "main",
+          "label": "DSH · 主分析",
+          "role": "researcher",
+          "slot": "dsh",
+          "x": 300,
+          "y": 55,
+          "prompt": "只读归纳本地安全基线和用户已有日志，给出主要风险、证据位置、影响和修复优先级。关注控制缺口和误报，避免漏洞复现或攻击步骤。"
+        },
+        {
+          "id": "neon",
+          "label": "Neon · 分项检查",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-neon-high",
+          "effort": "",
+          "x": 300,
+          "y": 210,
+          "prompt": "按分工只读检查授权的本地源码，例如输入校验、访问控制、错误处理。记录文件和行号、推断依据与修复方向。仅交付静态发现，不写利用代码。"
+        },
+        {
+          "id": "carbon",
+          "label": "Carbon · 分项检查",
+          "role": "researcher",
+          "slot": "agy1",
+          "model": "gemini-4-carbon-high",
+          "effort": "",
+          "x": 300,
+          "y": 365,
+          "prompt": "按分工只读核对授权的本地配置与依赖，例如权限、暴露的服务配置和依赖声明。记录证据及加固建议，不探测服务、不运行攻击程序。"
+        },
+        {
+          "id": "review",
+          "label": "Sol · 独立验收",
+          "role": "reviewer",
+          "slot": "codex",
+          "model": "gpt-6.2-sol",
+          "x": 555,
+          "y": 210,
+          "prompt": "只读复核上游三路结论和已授权的本地证据，核对结论能否追溯到文件、符号、偏移、行号或日志。检查相互矛盾、证据缺口和范围超出，区分观察、推断与待验证事项。仅给出证据和修复方向，不复现漏洞或启动样本。用审查结构输出结果。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "p1",
+          "source": "plan",
+          "target": "main",
+          "label": "分工与边界"
+        },
+        {
+          "id": "p2",
+          "source": "plan",
+          "target": "neon",
+          "label": "分工与边界"
+        },
+        {
+          "id": "p3",
+          "source": "plan",
+          "target": "carbon",
+          "label": "分工与边界"
+        },
+        {
+          "id": "r1",
+          "source": "main",
+          "target": "review",
+          "label": "分项证据"
+        },
+        {
+          "id": "r2",
+          "source": "neon",
+          "target": "review",
+          "label": "分项证据"
+        },
+        {
+          "id": "r3",
+          "source": "carbon",
+          "target": "review",
+          "label": "分项证据"
+        }
+      ],
+      "description": "DSH 分工 → 源码与配置只读审计 → Sol 独立复核。"
+    },
+    "codex_collab": {
+      "name": "Codex + AGY 协作 · 规划 → 执行 ↔ 审查",
+      "description": "Codex 规划审查、Antigravity 执行，未过自动退回修改。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Codex 规划",
+          "role": "planner",
+          "slot": "codex",
+          "x": 50,
+          "y": 175,
+          "prompt": "梳理目标、实施边界和可验证的验收步骤。"
+        },
+        {
+          "id": "code",
+          "label": "Antigravity 执行",
+          "role": "coder",
+          "slot": "agy1",
+          "x": 330,
+          "y": 175,
+          "prompt": "根据规划执行任务和自测，交付改动及验证证据。若收到审查问题，逐项修复。"
+        },
+        {
+          "id": "gate",
+          "label": "Codex 审查",
+          "role": "reviewer",
+          "slot": "codex",
+          "x": 620,
+          "y": 175,
+          "prompt": "独立核对实际改动和验证证据，按配置的 JSON Schema 给出审查结论。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "plan",
+          "target": "code",
+          "label": "任务规格"
+        },
+        {
+          "id": "e2",
+          "source": "code",
+          "target": "gate",
+          "label": "待审交付"
+        },
+        {
+          "id": "e3",
+          "source": "gate",
+          "target": "code",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修改"
+        }
+      ]
+    },
+    "parallel_research": {
+      "name": "并行只读调研 · 拆解 → 双路探查 → 汇流",
+      "description": "双视角并行只读调研并交叉汇流结论。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Planner 拆解分发",
+          "role": "planner",
+          "slot": "agy1",
+          "x": 60,
+          "y": 175,
+          "prompt": "分析主目标，将其拆分为两个互不重叠的调研视角（视角 A：架构/核心逻辑；视角 B：边界条件/依赖/风险），分别给出清晰的只读检查清单。"
+        },
+        {
+          "id": "scan_a",
+          "label": "Researcher A (核心)",
+          "role": "researcher",
+          "slot": "agy2",
+          "x": 360,
+          "y": 65,
+          "prompt": "负责【视角 A】：按上游拆解深入检查核心实现、数据流与关键文件，给出精确文件路径与结论。"
+        },
+        {
+          "id": "scan_b",
+          "label": "Researcher B (风险)",
+          "role": "researcher",
+          "slot": "agy3",
+          "x": 360,
+          "y": 285,
+          "prompt": "负责【视角 B】：按上游拆解深入检查配置、依赖、边界异常与潜在隐患，给出精确证据。"
+        },
+        {
+          "id": "merge",
+          "label": "Aggregator 汇流总结",
+          "role": "aggregator",
+          "slot": "agy1",
+          "x": 670,
+          "y": 175,
+          "prompt": "合并 Researcher A 与 Researcher B 两路调研结果，交叉核对并给出最终结论与可执行建议。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "plan",
+          "target": "scan_a",
+          "kind": "normal",
+          "condition": "always",
+          "label": "视角 A"
+        },
+        {
+          "id": "e2",
+          "source": "plan",
+          "target": "scan_b",
+          "kind": "normal",
+          "condition": "always",
+          "label": "视角 B"
+        },
+        {
+          "id": "e3",
+          "source": "scan_a",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "结果 A"
+        },
+        {
+          "id": "e4",
+          "source": "scan_b",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "结果 B"
+        }
+      ]
+    },
+    "code_review_loop": {
+      "name": "编码审查闭环 · 规划 → 实现 ↔ 审查",
+      "description": "Planner 规划 → Coder 实现 ↔ Reviewer 独立审查（≤ 2 轮）。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Planner 方案规划",
+          "role": "planner",
+          "slot": "agy1",
+          "x": 50,
+          "y": 175,
+          "prompt": "制定清晰的实现步骤、需改动的文件范围以及可验证的验收条件。"
+        },
+        {
+          "id": "code",
+          "label": "Coder 实现开发",
+          "role": "coder",
+          "slot": "agy2",
+          "x": 330,
+          "y": 175,
+          "prompt": "严格按规划完成代码实现并运行自检。如收到审查退回修改的 issues，请逐条修复并重新验证。"
+        },
+        {
+          "id": "gate",
+          "label": "Reviewer 独立审查",
+          "role": "reviewer",
+          "slot": "agy3",
+          "x": 620,
+          "y": 175,
+          "prompt": "独立审查 Coder 的代码修改和验证证据，检查是否有 Bug、遗漏或回归风险，输出 pass/issues JSON。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "plan",
+          "target": "code",
+          "kind": "normal",
+          "condition": "always",
+          "label": "开发规格"
+        },
+        {
+          "id": "e2",
+          "source": "code",
+          "target": "gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "提交审查"
+        },
+        {
+          "id": "e4",
+          "source": "gate",
+          "target": "code",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修改"
+        }
+      ]
+    },
+    "full_pipeline": {
+      "name": "全链路 · 调研 + 编码 ↔ 审查",
+      "description": "Planner 拆解 → Researcher + Coder → Reviewer 独立验收。",
+      "nodes": [
+        {
+          "id": "plan",
+          "label": "Planner 总控",
+          "role": "planner",
+          "slot": "agy1",
+          "x": 45,
+          "y": 175,
+          "prompt": "拆解需求，定义前置调研目标与编码验收边界。"
+        },
+        {
+          "id": "scan",
+          "label": "Researcher 探查",
+          "role": "researcher",
+          "slot": "agy3",
+          "x": 285,
+          "y": 75,
+          "prompt": "快速定位相关文件、接口定义和约束，提供给 Coder。"
+        },
+        {
+          "id": "code",
+          "label": "Coder 执行",
+          "role": "coder",
+          "slot": "agy2",
+          "x": 525,
+          "y": 175,
+          "prompt": "结合规划与探查结论完成实现和验证；若被退回修改则针对性修复。"
+        },
+        {
+          "id": "gate",
+          "label": "Reviewer 审查",
+          "role": "reviewer",
+          "slot": "agy3",
+          "x": 775,
+          "y": 175,
+          "prompt": "审查实现是否完整、正确、无副作用，按 JSON Schema 输出 pass/issues。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "plan",
+          "target": "scan",
+          "kind": "normal",
+          "condition": "always",
+          "label": "探查清单"
+        },
+        {
+          "id": "e2",
+          "source": "plan",
+          "target": "code",
+          "kind": "normal",
+          "condition": "always",
+          "label": "规格"
+        },
+        {
+          "id": "e3",
+          "source": "scan",
+          "target": "code",
+          "kind": "normal",
+          "condition": "always",
+          "label": "代码地图"
+        },
+        {
+          "id": "e4",
+          "source": "code",
+          "target": "gate",
+          "kind": "normal",
+          "condition": "always",
+          "label": "待审产物"
+        },
+        {
+          "id": "e6",
+          "source": "gate",
+          "target": "code",
+          "kind": "feedback",
+          "condition": "fail",
+          "max_hops": 2,
+          "label": "退回修改"
+        }
+      ]
+    },
+    "dual_compare": {
+      "name": "双路独立对比 → 裁决汇流",
+      "description": "两路独立分析后交叉裁决汇流。",
+      "nodes": [
+        {
+          "id": "branch_a",
+          "label": "独立分析 A (agy2)",
+          "role": "researcher",
+          "slot": "agy2",
+          "x": 120,
+          "y": 80,
+          "prompt": "请独立完成主目标的深度分析/方案设计，突出可行性与清晰证据。"
+        },
+        {
+          "id": "branch_b",
+          "label": "独立分析 B (agy3)",
+          "role": "researcher",
+          "slot": "agy3",
+          "x": 120,
+          "y": 270,
+          "prompt": "请从批判性/替代方案视角独立完成主目标分析，重点指出盲点、边界和更优解。"
+        },
+        {
+          "id": "merge",
+          "label": "Aggregator 交叉汇流",
+          "role": "aggregator",
+          "slot": "agy1",
+          "x": 540,
+          "y": 175,
+          "prompt": "对比两路独立结论，保留共识、裁决分歧，综合出最强最终答案。"
+        }
+      ],
+      "edges": [
+        {
+          "id": "e1",
+          "source": "branch_a",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "方案 A"
+        },
+        {
+          "id": "e2",
+          "source": "branch_b",
+          "target": "merge",
+          "kind": "normal",
+          "condition": "always",
+          "label": "方案 B"
+        }
+      ]
+    }
+  }
+}
