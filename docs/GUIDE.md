@@ -2,7 +2,9 @@
 
 [返回首页](../README.md)
 
-这是一款 **Antigravity 桌面 App 插件**。在 Windows PowerShell 里安装，在 Antigravity 桌面 App 里使用。已经装好 Ubuntu 和 WSL 2 的读者不用重装。
+这是一款 **Antigravity 桌面 App 插件**，在 Windows PowerShell 里安装，在 Antigravity 桌面 App 里使用。
+
+> **前置准备（开始前请先确认）**：使用多账号 WSL 执行槽位前，**必须先在 Windows 上安装好 WSL 2 和 Ubuntu**（可在 PowerShell 执行 `wsl -l -v` 确认已有 Ubuntu 且 `VERSION` 为 `2`；未安装时请用管理员 PowerShell 运行 `wsl --install -d Ubuntu`，按提示重启并完成首次 Linux 用户初始化；已经装好的无需重装）。此外还需安装 **Antigravity 桌面 App（含 `agy` CLI）** 与 **Python 3.10+**。
 
 ## 第 1 步：在 Windows 打开 PowerShell
 
@@ -65,7 +67,7 @@ wsl -l -v
 触屏操作适用于能显示该看板的宿主视图。插件和 CLI 仍运行在 Windows 电脑上。
 
 - **画布**  在空白处拖动来平移，双指捏合缩放。长按节点约半秒打开菜单。运行中的流程隐藏创建和删除操作。
-- **紧凑模式**  触屏或窄窗口默认收起侧栏，点右上角「⋯」可打开项目导航、设置或退出紧凑模式。选择会保存在当前视图的本地存储中。
+- **移动端模式**  纯触屏移动设备默认开启并收起侧栏，点右上角「⋯」可打开项目导航、设置或退出移动端模式（桌面端默认保持常驻侧栏，也可随时在「⋯」中手动切换）。选择会保存在当前视图的本地存储中。
 - **终端**  点「全屏」让终端占满插件面板。点「退出全屏」返回。打开会话后可用底部的键盘、Esc、Tab 和方向键操作当前标签。
 
 ## 查看长对话

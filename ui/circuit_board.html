@@ -4822,7 +4822,7 @@ try {
           <div class="more-menu-pop" id="more-menu-popover" popover="auto" aria-label="更多流程操作">
             <button class="menu-item compact-action" id="compact-nav" type="button" aria-controls="nav-sidebar">项目导航</button>
             <button class="menu-item compact-action" id="compact-settings" type="button">设置</button>
-            <button class="menu-item" id="btn-compact" type="button" aria-pressed="false">紧凑模式</button>
+            <button class="menu-item" id="btn-compact" type="button" aria-pressed="false">移动端模式</button>
             <button class="menu-item" id="btn-edit-flow" type="button" aria-expanded="false">
               <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
               <span>编辑流程</span>
@@ -5808,7 +5808,7 @@ try {
   function applyCompact() {
     document.documentElement.toggleAttribute("data-compact-ui", compactUI);
     $("btn-compact").setAttribute("aria-pressed", String(compactUI));
-    $("btn-compact").textContent = compactUI ? "退出紧凑模式" : "紧凑模式";
+    $("btn-compact").textContent = compactUI ? "退出移动端模式" : "移动端模式";
   }
   const SIDEBAR_OPEN_KEY = "agycircuit.sidebar-open";
   let sidebarOpen = false;
