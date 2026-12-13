@@ -52,6 +52,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-## Original artwork and compatible third-party software
+## Artwork and compatible third-party software
 
-All icons and vector graphics bundled in `assets/` and `ui/circuit_board.html` are original geometric/monogram SVGs authored for AgyCircuit and licensed under GPL-3.0-only. Product names (Antigravity / AGY, Codex, DeepSeek Harness, Ubuntu, WSL) are used solely to identify compatible local tools. The release archive does not bundle any third-party brand logos, raster artwork, CLI binaries, or runtime data.
+Product names and provider icons in `assets/providers/` belong to their respective owners and are used solely to identify compatible local tools (Antigravity / AGY, Codex, DeepSeek Harness). The plugin archive does not bundle AGY, Codex, DeepSeek Harness, or Ubuntu binaries.

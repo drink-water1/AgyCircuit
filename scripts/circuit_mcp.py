@@ -6896,7 +6896,15 @@ def mcp_error(code: int, message: str) -> dict[str, Any]:
 
 
 def board_html() -> str:
+    assets = SCRIPT_DIR.parent / "assets" / "providers"
+    icons = {}
+    for name in ("gemini", "codex", "deepseek"):
+        path = assets / f"{name}.png"
+        if path.is_file():
+            icons[name] = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
     html = UI_FILE.read_text(encoding="utf-8")
+    marker = '<script id="provider-icons" type="application/json">'
+    html = html.replace(marker + "{}</script>", marker + json.dumps(icons) + "</script>", 1)
     vendor = UI_FILE.parent / "vendor"
     xterm_css = vendor / "xterm.css"
     xterm_js = vendor / "xterm.js"
