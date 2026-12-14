@@ -4191,7 +4191,7 @@ try {
   }
   .term-pane.is-active { display: block; }
   .term-pane .xterm { height: 100%; width: 100%; }
-  .term-pane .xterm-viewport { overflow-y: auto !important; }
+  .term-pane .xterm-viewport { overflow-y: auto !important; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
   .term-jump-bottom {
     position: absolute;
     z-index: 5;
@@ -10812,28 +10812,31 @@ try {
     reconcileOwnedDeliveries(false);
   }
 
+  let wasDocHidden = document.hidden;
   document.addEventListener("visibilitychange", () => {
+    const nowHidden = document.hidden;
+    const resumedFromBackground = wasDocHidden && !nowHidden;
+    wasDocHidden = nowHidden;
     ensurePolling();
-    if (!document.hidden) reconcileOwnedDeliveries(true);
+    if (!nowHidden) reconcileOwnedDeliveries(true);
     refreshInBackground();
-    if (document.hidden) {
+    if (nowHidden) {
       if (typeof captureTermScrollState === "function") captureTermScrollState(getActiveChatTab());
       stopChatPoll();
     } else if (chatViewOpen) {
-      if (typeof restoreActiveTerminalAfterResume === "function") restoreActiveTerminalAfterResume();
+      if (resumedFromBackground && typeof restoreActiveTerminalAfterResume === "function") {
+        restoreActiveTerminalAfterResume();
+      }
       scheduleChatPoll();
     }
   });
-  window.addEventListener("pageshow", () => {
-    if (chatViewOpen && typeof restoreActiveTerminalAfterResume === "function") {
+  window.addEventListener("pageshow", ev => {
+    if (ev.persisted && chatViewOpen && typeof restoreActiveTerminalAfterResume === "function") {
       restoreActiveTerminalAfterResume();
     }
   });
   window.addEventListener("focus", () => {
     reconcileOwnedDeliveries(true);
-    if (chatViewOpen && typeof restoreActiveTerminalAfterResume === "function") {
-      restoreActiveTerminalAfterResume();
-    }
   });
   window.addEventListener("online", () => reconcileOwnedDeliveries(true));
   setInterval(refreshInBackground, LIST_REFRESH_MS);
@@ -13720,15 +13723,20 @@ try {
     if (closeBtn) closeBtn.disabled = !tab;
     const restartBtn = $("btn-term-restart");
     if (restartBtn) restartBtn.hidden = !(tab && (tab.state === "exited" || tab.state === "error"));
+    let activeTabSwitched = false;
     for (const item of chatTabs) {
-      if (item.paneEl) item.paneEl.classList.toggle("is-active", item.id === activeChatTabId);
+      if (item.paneEl) {
+        const shouldBeActive = item.id === activeChatTabId;
+        if (shouldBeActive && !item.paneEl.classList.contains("is-active")) activeTabSwitched = true;
+        item.paneEl.classList.toggle("is-active", shouldBeActive);
+      }
     }
     renderTermStatusStrip(tab);
     if (sidebarOpen && chatViewOpen) renderSidebar();
     if (tab && chatViewOpen) {
       requestAnimationFrame(() => {
         fitActiveTerminal(false);
-        restoreTermScrollState(tab);
+        if (activeTabSwitched) restoreTermScrollState(tab);
       });
     }
   }
@@ -13890,6 +13898,15 @@ try {
     tab.stickToBottom = offset <= 1;
   }
 
+  function cancelPendingTermScrollRestore(tab) {
+    if (!tab) return;
+    tab.isRestoringScroll = false;
+    if (tab.resumeRestoreTimer) {
+      clearTimeout(tab.resumeRestoreTimer);
+      tab.resumeRestoreTimer = null;
+    }
+  }
+
   function restoreTermScrollState(tab, forceBottom = false) {
     if (!tab || !tab.xterm) return;
     const term = tab.xterm;
@@ -13909,12 +13926,9 @@ try {
         const targetLine = Math.max(0, buf.baseY - (tab.savedScrollOffsetFromBottom || 0));
         term.scrollToLine(targetLine);
       }
-      tab.syncJumpButton?.();
     } finally {
-      requestAnimationFrame(() => {
-        tab.isRestoringScroll = false;
-        tab.syncJumpButton?.();
-      });
+      tab.isRestoringScroll = false;
+      tab.syncJumpButton?.();
     }
   }
 
@@ -14003,6 +14017,16 @@ try {
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(pane);
     mountTermJumpButton(pane, term, tab);
+    // User scroll/touch input always takes immediate priority over any background-resume restore.
+    pane.addEventListener("touchstart", () => cancelPendingTermScrollRestore(tab), { passive: true });
+    pane.addEventListener("touchmove", () => {
+      cancelPendingTermScrollRestore(tab);
+      captureTermScrollState(tab);
+    }, { passive: true });
+    pane.addEventListener("wheel", ev => {
+      cancelPendingTermScrollRestore(tab);
+      if (ev.deltaY < 0) tab.stickToBottom = false;
+    }, { passive: true });
 
     // Smart clipboard: Ctrl+C copies when text is selected; otherwise sends real SIGINT (\x03).
     // Ctrl+Shift+C always copies; Ctrl+V / Ctrl+Shift+V lets native paste fire (works in sandboxed iframes)
@@ -14220,11 +14244,13 @@ try {
           tab.after_seq = Math.max(prevSeq, res.next_seq);
         }
         if (res?.data_b64 && tab.xterm) {
-          const followBottom = wasInitialReplay || tab.stickToBottom !== false;
           tab.xterm.write(base64ToBytes(res.data_b64), () => {
-            if (wasInitialReplay) tab.hasInitialReplay = true;
-            if (followBottom) restoreTermScrollState(tab, true);
-            else tab.syncJumpButton?.();
+            if (wasInitialReplay) {
+              tab.hasInitialReplay = true;
+              restoreTermScrollState(tab, true);
+            } else {
+              tab.syncJumpButton?.();
+            }
           });
         } else if (wasInitialReplay) {
           tab.hasInitialReplay = true;
