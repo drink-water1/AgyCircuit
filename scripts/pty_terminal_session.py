@@ -1215,9 +1215,10 @@ class PtyTerminalSession:
                 "created_at": self.created_at,
             }
 
-    def read(self, after_seq: int = 0, wait_ms: int = 0) -> dict[str, Any]:
+    def read(self, after_seq: int = 0, wait_ms: int = 0, tail_bytes: int = 0) -> dict[str, Any]:
         after_seq = max(0, int(after_seq))
         wait_sec = max(0.0, min(1.5, int(wait_ms) / 1000.0))
+        tail_limit = max(0, min(MAX_BUFFER_BYTES, int(tail_bytes or 0)))
         deadline = time.monotonic() + wait_sec
 
         with self._cond:
@@ -1234,17 +1235,52 @@ class PtyTerminalSession:
                     self._cond.wait(timeout=COALESCE_WINDOW_SEC)
 
             dropped = bool(self._chunks and after_seq > 0 and after_seq + 1 < self._first_seq)
+            tail_truncated = False
             out = bytearray()
             next_seq = after_seq
             has_more = False
-            for seq, chunk in self._chunks:
-                if seq <= after_seq:
-                    continue
-                if out and len(out) + len(chunk) > MAX_READ_CHUNK_BYTES:
-                    has_more = True
-                    break
-                out.extend(chunk)
-                next_seq = seq
+
+            if after_seq == 0 and tail_limit > 0 and self._chunks:
+                chunks_list = list(self._chunks)
+                # Fast-attach mode: collect only the newest tail window so mobile/remote
+                # clients land at the bottom immediately instead of replaying megabytes of TUI history.
+                start_idx = len(chunks_list)
+                acc = 0
+                for idx in range(len(chunks_list) - 1, -1, -1):
+                    c_len = len(chunks_list[idx][1])
+                    if start_idx < len(chunks_list) and acc + c_len > tail_limit:
+                        break
+                    acc += c_len
+                    start_idx = idx
+                    if acc >= tail_limit:
+                        break
+                if start_idx > 0:
+                    tail_truncated = True
+                for seq, chunk in chunks_list[start_idx:]:
+                    part = chunk
+                    if not out and len(part) > tail_limit:
+                        tail_truncated = True
+                        part = part[-tail_limit:]
+                        # Skip leading UTF-8 continuation bytes if sliced inside a multi-byte char.
+                        cut = 0
+                        while cut < len(part) and (part[cut] & 0xC0) == 0x80:
+                            cut += 1
+                        if cut:
+                            part = part[cut:]
+                    if out and len(out) + len(part) > MAX_READ_CHUNK_BYTES:
+                        has_more = True
+                        break
+                    out.extend(part)
+                    next_seq = seq
+            else:
+                for seq, chunk in self._chunks:
+                    if seq <= after_seq:
+                        continue
+                    if out and len(out) + len(chunk) > MAX_READ_CHUNK_BYTES:
+                        has_more = True
+                        break
+                    out.extend(chunk)
+                    next_seq = seq
 
             snap = {
                 "term_id": self.term_id,
@@ -1262,6 +1298,7 @@ class PtyTerminalSession:
                 "next_seq": next_seq,
                 "last_seq": self._last_seq,
                 "dropped": dropped,
+                "tail_truncated": tail_truncated,
                 "has_more": has_more,
             }
         return snap
@@ -1346,8 +1383,8 @@ class PtyTerminalManager:
         items.sort(key=lambda item: item["created_at"])
         return {"sessions": items}
 
-    def read_output(self, term_id: str, *, after_seq: int = 0, wait_ms: int = 0) -> dict[str, Any]:
-        return self._get(term_id).read(after_seq=after_seq, wait_ms=wait_ms)
+    def read_output(self, term_id: str, *, after_seq: int = 0, wait_ms: int = 0, tail_bytes: int = 0) -> dict[str, Any]:
+        return self._get(term_id).read(after_seq=after_seq, wait_ms=wait_ms, tail_bytes=tail_bytes)
 
     def write_input(self, term_id: str, data: bytes) -> dict[str, Any]:
         session = self._get(term_id)

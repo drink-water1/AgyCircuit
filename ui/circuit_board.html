@@ -4188,6 +4188,7 @@ try {
     padding: 6px 8px 4px;
     display: none;
     overflow: hidden;
+    contain: strict;
   }
   .term-pane.is-active { display: block; }
   .term-pane .xterm { height: 100%; width: 100%; }
@@ -14094,6 +14095,12 @@ try {
       clearTimeout(tab.persistScrollTimer);
       tab.persistScrollTimer = null;
     }
+    if (tab.pendingWriteFlushTimer) {
+      clearTimeout(tab.pendingWriteFlushTimer);
+      tab.pendingWriteFlushTimer = null;
+    }
+    tab.pendingWriteChunks = [];
+    tab.pendingWriteBytes = 0;
     const key = termScrollStorageKey(tab.term_id);
     if (!key) return;
     const stick = tab.stickToBottom !== false;
@@ -14383,20 +14390,17 @@ try {
     tab.vpEl = pane.querySelector(".xterm-viewport");
     mountTermJumpButton(pane, term, tab);
 
-    // Frame-coalesced, row-crossing touch drag + smooth touch-momentum scrolling
-    // (live maxTop on every frame, single-owner gesture lock so diagonal->vertical never jumps back).
+    // Frame-coalesced, zero-reflow row-based touch drag + smooth touch-momentum scrolling
+    // (direct term.scrollLines against live buf.baseY, 8px thumb-friendly deadzone with
+    // single-owner gesture lock, and live PTY write deferral while swiping).
     let touchStartX = 0;
     let touchStartY = 0;
     let touchLastY = 0;
     let touchLastT = 0;
     let touchVy = 0;
     let touchMode = "idle"; // "idle" | "pending" | "vertical" | "passthrough"
-    let touchVirtualTop = 0;
-    let touchRowH = 16;
-    let touchLastRow = 0;
+    let touchCarryPx = 0;
     let touchPendingPx = 0;
-
-    const getLiveMaxTop = vpEl => (vpEl ? Math.max(0, vpEl.scrollHeight - vpEl.clientHeight) : 0);
 
     const cancelTouchFlush = () => {
       if (tab.touchFlushRaf) {
@@ -14406,71 +14410,79 @@ try {
       touchPendingPx = 0;
     };
 
-    const applyVirtualScrollTop = (vpEl, nextTop, maxTop, rowH, prevRow) => {
-      const clamped = Math.max(0, Math.min(maxTop, nextTop));
-      const targetRow = Math.round(clamped / rowH);
-      const hitEdge = (clamped <= 0 && vpEl.scrollTop > 0) || (clamped >= maxTop && vpEl.scrollTop < maxTop);
-      if (targetRow !== prevRow || hitEdge) {
-        vpEl.scrollTop = Math.round(clamped);
-        return { top: clamped, row: targetRow, moved: true };
+    const scrollTermByPixelDelta = deltaPx => {
+      const buf = tab.xterm?.buffer?.active;
+      if (!buf || !deltaPx) return false;
+      const rowH = getTermRowHeight(tab.xterm);
+      touchCarryPx += deltaPx;
+      const deltaRows = Math.trunc(touchCarryPx / rowH);
+      if (deltaRows === 0) return false;
+      touchCarryPx -= deltaRows * rowH;
+      const clampedTarget = Math.max(0, Math.min(buf.baseY, buf.viewportY + deltaRows));
+      const actualDelta = clampedTarget - buf.viewportY;
+      if (actualDelta !== 0) {
+        tab.xterm.scrollLines(actualDelta);
+        return true;
       }
-      return { top: clamped, row: prevRow, moved: false };
+      touchCarryPx = 0;
+      return false;
     };
 
     const flushTouchDrag = () => {
       tab.touchFlushRaf = 0;
-      const vpEl = getTabViewportEl(tab);
-      if (!vpEl || !tab.xterm || touchPendingPx === 0) {
+      if (!tab.xterm || touchPendingPx === 0) {
         touchPendingPx = 0;
         return;
       }
       const delta = touchPendingPx;
       touchPendingPx = 0;
-      const liveMaxTop = getLiveMaxTop(vpEl);
-      touchRowH = getTermRowHeight(tab.xterm);
-      const res = applyVirtualScrollTop(vpEl, touchVirtualTop + delta, liveMaxTop, touchRowH, touchLastRow);
-      touchVirtualTop = res.top;
-      touchLastRow = res.row;
+      scrollTermByPixelDelta(delta);
     };
 
-    const startTouchMomentum = (initialVy, startTop) => {
-      const vpEl = getTabViewportEl(tab);
-      if (!vpEl) return;
+    const startTouchMomentum = initialVy => {
+      if (!tab.xterm) return;
       stopTermMomentum(tab);
       let vel = initialVy;
       let prevTs = performance.now();
-      let virtualTop = Number.isFinite(startTop) ? startTop : vpEl.scrollTop;
-      let rowH = getTermRowHeight(tab.xterm);
-      let lastRow = Math.round(virtualTop / rowH);
+      const finishMomentum = () => {
+        tab.momentumRaf = 0;
+        touchCarryPx = 0;
+        flushPendingTermWrites(tab);
+        captureTermScrollState(tab);
+        persistTermScrollState(tab);
+      };
       const step = ts => {
         if (!tab.xterm || tab.isTouchDragging || document.hidden || !chatViewOpen || getActiveChatTab() !== tab) {
-          tab.momentumRaf = 0;
-          persistTermScrollState(tab);
+          finishMomentum();
           return;
         }
         const dt = Math.min(32, Math.max(1, ts - prevTs));
         prevTs = ts;
-        vel *= Math.exp(-dt / 320);
+        vel *= Math.exp(-dt / 325);
         if (Math.abs(vel) < 0.03) {
-          tab.momentumRaf = 0;
-          captureTermScrollState(tab);
-          persistTermScrollState(tab);
+          finishMomentum();
           return;
         }
-        const liveMaxTop = getLiveMaxTop(vpEl);
-        rowH = getTermRowHeight(tab.xterm);
-        const nextTop = Math.max(0, Math.min(liveMaxTop, virtualTop + vel * dt));
+        const buf = tab.xterm.buffer?.active;
+        if (!buf || buf.baseY <= 0) {
+          finishMomentum();
+          return;
+        }
         markUserScroll(tab);
         if (vel < 0) tab.stickToBottom = false;
-        const res = applyVirtualScrollTop(vpEl, nextTop, liveMaxTop, rowH, lastRow);
-        const hitBound = nextTop === virtualTop && (nextTop <= 0 || nextTop >= liveMaxTop);
-        virtualTop = res.top;
-        lastRow = res.row;
-        if (hitBound) {
-          tab.momentumRaf = 0;
-          captureTermScrollState(tab);
-          persistTermScrollState(tab);
-          return;
+        const rowH = getTermRowHeight(tab.xterm);
+        touchCarryPx += vel * dt;
+        const deltaRows = Math.trunc(touchCarryPx / rowH);
+        if (deltaRows !== 0) {
+          touchCarryPx -= deltaRows * rowH;
+          const clampedTarget = Math.max(0, Math.min(buf.baseY, buf.viewportY + deltaRows));
+          const actualDelta = clampedTarget - buf.viewportY;
+          if (actualDelta !== 0) {
+            tab.xterm.scrollLines(actualDelta);
+          } else if ((deltaRows < 0 && buf.viewportY <= 0) || (deltaRows > 0 && buf.viewportY >= buf.baseY)) {
+            finishMomentum();
+            return;
+          }
         }
         tab.momentumRaf = requestAnimationFrame(step);
       };
@@ -14488,19 +14500,17 @@ try {
         touchLastY = t.clientY;
         touchLastT = performance.now();
         touchVy = 0;
-        const vpEl = getTabViewportEl(tab);
+        touchCarryPx = 0;
         const mouseMode = term.modes?.mouseTrackingMode;
         const mouseActive = Boolean(mouseMode && mouseMode !== "none");
-        const canCustomScroll = !mouseActive && Boolean(vpEl) && (term.buffer?.active?.baseY || 0) > 0 && getLiveMaxTop(vpEl) > 0;
+        const canCustomScroll = !mouseActive && (term.buffer?.active?.baseY || 0) > 0;
         touchMode = canCustomScroll ? "pending" : "passthrough";
-        touchVirtualTop = vpEl ? vpEl.scrollTop : 0;
-        touchRowH = getTermRowHeight(term);
-        touchLastRow = Math.round(touchVirtualTop / touchRowH);
         tab.isTouchDragging = true;
       } else {
         tab.isTouchDragging = false;
         touchMode = "passthrough";
         touchVy = 0;
+        touchCarryPx = 0;
       }
     }, { capture: true, passive: true });
 
@@ -14509,6 +14519,7 @@ try {
         tab.isTouchDragging = false;
         touchMode = "passthrough";
         touchVy = 0;
+        touchCarryPx = 0;
         cancelTouchFlush();
         return;
       }
@@ -14520,24 +14531,27 @@ try {
       const totalX = Math.abs(t.clientX - touchStartX);
 
       if (touchMode === "pending") {
-        if (totalX === 0 && totalY === 0) {
+        const dist = Math.hypot(totalX, totalY);
+        if (dist === 0) {
           touchLastY = t.clientY;
           touchLastT = now;
           return;
         }
-        if (totalY >= totalX) {
-          const vpEl = getTabViewportEl(tab);
-          if (vpEl && getLiveMaxTop(vpEl) > 0) {
-            touchMode = "vertical";
-            touchVirtualTop = vpEl.scrollTop;
-            touchRowH = getTermRowHeight(term);
-            touchLastRow = Math.round(touchVirtualTop / touchRowH);
-            touchPendingPx = 0;
-          } else {
-            touchMode = "passthrough";
-          }
+        // Hold off xterm during the 8px deadzone so 1px thumb jitter never misfires passthrough,
+        // while pure-vertical drags (totalX === 0) engage immediately on pixel 1.
+        if (totalX > 0 && dist < 8) {
+          ev.stopPropagation();
+          touchLastY = t.clientY;
+          touchLastT = now;
+          return;
+        }
+        // Generous ~57° vertical cone for natural one-handed thumb swipes.
+        if (totalY >= totalX * 0.65 && (term.buffer?.active?.baseY || 0) > 0) {
+          touchMode = "vertical";
+          touchCarryPx = 0;
+          touchPendingPx = 0;
         } else {
-          // Horizontal/diagonal start stays owned by native/xterm for the entire gesture.
+          // Deliberate horizontal/diagonal start stays owned by native/xterm for the entire gesture.
           touchMode = "passthrough";
         }
       }
@@ -14577,18 +14591,18 @@ try {
       else touchPendingPx = 0;
       const v0 = touchVy;
       const age = performance.now() - touchLastT;
-      const endTop = touchVirtualTop;
       tab.isTouchDragging = false;
       touchVy = 0;
       if (ev.type === "touchend" && mode === "vertical" && age < 100 && Math.abs(v0) > 0.14) {
-        const vpEl = getTabViewportEl(tab);
         const mouseMode = term.modes?.mouseTrackingMode;
         const mouseActive = Boolean(mouseMode && mouseMode !== "none");
-        if (!mouseActive && vpEl && (term.buffer?.active?.baseY || 0) > 0 && getLiveMaxTop(vpEl) > 0) {
-          startTouchMomentum(v0, endTop);
+        if (!mouseActive && (term.buffer?.active?.baseY || 0) > 0) {
+          startTouchMomentum(v0);
           return;
         }
       }
+      touchCarryPx = 0;
+      flushPendingTermWrites(tab);
       if (mode === "vertical" || mode === "passthrough") {
         captureTermScrollState(tab);
         persistTermScrollState(tab);
@@ -14730,6 +14744,12 @@ try {
       clearTimeout(tab.persistScrollTimer);
       tab.persistScrollTimer = null;
     }
+    if (tab.pendingWriteFlushTimer) {
+      clearTimeout(tab.pendingWriteFlushTimer);
+      tab.pendingWriteFlushTimer = null;
+    }
+    tab.pendingWriteChunks = [];
+    tab.pendingWriteBytes = 0;
     if (tab.jumpSyncRaf) {
       cancelAnimationFrame(tab.jumpSyncRaf);
       tab.jumpSyncRaf = 0;
@@ -14859,6 +14879,74 @@ try {
     startTermReadLoop(tab);
   }
 
+  let termReadSupportsTail = true;
+
+  function flushPendingTermWrites(tab) {
+    if (!tab) return;
+    if (tab.pendingWriteFlushTimer) {
+      clearTimeout(tab.pendingWriteFlushTimer);
+      tab.pendingWriteFlushTimer = null;
+    }
+    const chunks = tab.pendingWriteChunks;
+    if (!chunks || !chunks.length || !tab.xterm) {
+      if (tab) { tab.pendingWriteChunks = []; tab.pendingWriteBytes = 0; }
+      return;
+    }
+    const total = tab.pendingWriteBytes || chunks.reduce((s, b) => s + b.length, 0);
+    const merged = chunks.length === 1 ? chunks[0] : new Uint8Array(total);
+    if (chunks.length > 1) {
+      let off = 0;
+      for (const c of chunks) {
+        merged.set(c, off);
+        off += c.length;
+      }
+    }
+    tab.pendingWriteChunks = [];
+    tab.pendingWriteBytes = 0;
+    tab.xterm.write(merged, () => {
+      if (!tab.xterm) return;
+      if (tab.stickToBottom !== false && !isUserScrollIntent(tab)) {
+        const buf = tab.xterm.buffer?.active;
+        if (buf && buf.baseY > 0 && buf.viewportY < buf.baseY) {
+          restoreTermScrollState(tab, true);
+          return;
+        }
+      }
+      tab.syncJumpButton?.();
+    });
+  }
+
+  function queueOrWriteLiveTermBytes(tab, bytes) {
+    if (!tab || !tab.xterm || !bytes || !bytes.length) return;
+    // Defer DomRenderer writes while user is actively swiping/gliding so scroll stays responsive.
+    if ((tab.isTouchDragging || tab.momentumRaf) && (tab.pendingWriteBytes || 0) < 262144) {
+      if (!tab.pendingWriteChunks) tab.pendingWriteChunks = [];
+      tab.pendingWriteChunks.push(bytes);
+      tab.pendingWriteBytes = (tab.pendingWriteBytes || 0) + bytes.length;
+      if (!tab.pendingWriteFlushTimer) {
+        tab.pendingWriteFlushTimer = setTimeout(() => flushPendingTermWrites(tab), 380);
+      }
+      return;
+    }
+    if (tab.pendingWriteChunks && tab.pendingWriteChunks.length) {
+      tab.pendingWriteChunks.push(bytes);
+      tab.pendingWriteBytes = (tab.pendingWriteBytes || 0) + bytes.length;
+      flushPendingTermWrites(tab);
+      return;
+    }
+    tab.xterm.write(bytes, () => {
+      if (!tab.xterm) return;
+      if (tab.stickToBottom !== false && !isUserScrollIntent(tab)) {
+        const buf = tab.xterm.buffer?.active;
+        if (buf && buf.baseY > 0 && buf.viewportY < buf.baseY) {
+          restoreTermScrollState(tab, true);
+          return;
+        }
+      }
+      tab.syncJumpButton?.();
+    });
+  }
+
   async function startTermReadLoop(tab) {
     if (!tab || !tab.term_id) return;
     if (termReadTokens.has(tab.id)) return;
@@ -14876,12 +14964,29 @@ try {
         const prevSeq = tab.after_seq || 0;
         if (!tab.hasInitialReplay && prevSeq === 0) tab.replayingInitial = true;
         const isReplayChunk = Boolean(tab.replayingInitial);
-        const res = await callTool("agycircuit_manage", {
+        const readArgs = {
           action: "term_read",
           term_id: tab.term_id,
           after_seq: prevSeq,
           wait_ms: isReplayChunk ? 0 : 850,
-        }, 15000);
+        };
+        if (termReadSupportsTail && isReplayChunk && prevSeq === 0) {
+          // Fast attach: mobile pulls latest 128 KB in 1 single RPC (no multi-second full-buffer replay).
+          readArgs.tail_bytes = (compactUI || window.innerWidth < 920) ? 131072 : 262144;
+        }
+        let res;
+        try {
+          res = await callTool("agycircuit_manage", readArgs, 15000);
+        } catch (readErr) {
+          const rmsg = String(readErr?.message || "");
+          if (readArgs.tail_bytes && /tail_bytes|additionalProperties|unexpected/i.test(rmsg)) {
+            termReadSupportsTail = false;
+            delete readArgs.tail_bytes;
+            res = await callTool("agycircuit_manage", readArgs, 15000);
+          } else {
+            throw readErr;
+          }
+        }
         if (termReadTokens.get(tab.id) !== token) break;
         const moreReplay = isReplayChunk && Boolean(res?.has_more);
         if (isReplayChunk && !moreReplay) {
@@ -14892,9 +14997,10 @@ try {
           tab.after_seq = Math.max(prevSeq, res.next_seq);
         }
         if (res?.data_b64 && tab.xterm) {
-          tab.xterm.write(base64ToBytes(res.data_b64), () => {
-            if (!tab.xterm) return;
-            if (isReplayChunk) {
+          const bytes = base64ToBytes(res.data_b64);
+          if (isReplayChunk) {
+            tab.xterm.write(bytes, () => {
+              if (!tab.xterm) return;
               if (!isUserScrollIntent(tab)) {
                 if (!moreReplay) {
                   restoreTermScrollState(tab, tab.stickToBottom !== false);
@@ -14903,17 +15009,11 @@ try {
                   tab.xterm.scrollToBottom();
                 }
               }
-            } else if (tab.stickToBottom !== false && !isUserScrollIntent(tab)) {
-              const buf = tab.xterm.buffer?.active;
-              if (buf && buf.baseY > 0 && buf.viewportY < buf.baseY) {
-                restoreTermScrollState(tab, true);
-              } else {
-                tab.syncJumpButton?.();
-              }
-            } else {
               tab.syncJumpButton?.();
-            }
-          });
+            });
+          } else {
+            queueOrWriteLiveTermBytes(tab, bytes);
+          }
         } else if (isReplayChunk && !moreReplay && !isUserScrollIntent(tab)) {
           restoreTermScrollState(tab, tab.stickToBottom !== false);
         }
@@ -14990,6 +15090,9 @@ try {
       touchFlushRaf: 0,
       persistScrollTimer: null,
       lastPersistedScrollSig: "",
+      pendingWriteChunks: [],
+      pendingWriteBytes: 0,
+      pendingWriteFlushTimer: null,
       windowPointerUpHandler: null,
       pasteInFlight: false,
       stickToBottom: savedScroll ? savedScroll.stickToBottom : true,

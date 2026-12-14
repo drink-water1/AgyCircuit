@@ -5623,7 +5623,14 @@ def _manage_term_action(action: str, params: dict[str, Any]) -> dict[str, Any]:
         wait_ms = params.get("wait_ms", 0)
         if type(wait_ms) is not int or not 0 <= wait_ms <= 1000:
             raise ValueError("wait_ms 必须是 0 到 1000 之间的整数。")
-        return manager.read_output(term_id, after_seq=after_seq, wait_ms=wait_ms)
+        raw_tail = params.get("tail_bytes", 0)
+        if raw_tail is None:
+            tail_bytes = 0
+        elif type(raw_tail) is int and 0 <= raw_tail <= 2 * 1024 * 1024:
+            tail_bytes = raw_tail
+        else:
+            raise ValueError("tail_bytes 必须是 0 到 2097152 之间的整数。")
+        return manager.read_output(term_id, after_seq=after_seq, wait_ms=wait_ms, tail_bytes=tail_bytes)
 
     if action == "term_write":
         raw_b64 = params.get("data_b64")
@@ -6844,7 +6851,8 @@ TOOLS: list[dict[str, Any]] = [
                 "config_value": {"type": "string", "description": "A value advertised by that ACP option."},
                 "session_id": {"type": "string", "description": "Embedded chat session ID for chat_send, chat_poll, chat_approve, chat_cancel, chat_close."},
                 "prompt": {"type": "string", "description": "User prompt message for chat_send."},
-                "after_seq": {"type": "integer", "minimum": 0, "description": "Incremental event sequence cursor for chat_poll (default 0)."},
+                "after_seq": {"type": "integer", "minimum": 0, "description": "Incremental event sequence cursor for chat_poll / term_read (default 0)."},
+                "tail_bytes": {"type": "integer", "minimum": 0, "maximum": 2097152, "description": "Optional max newest bytes to replay on initial term_read when after_seq=0 (fast attach for mobile/remote)."},
                 "request_id": {"type": "string", "description": "Pending approval request ID for chat_approve."},
                 "decision": {"type": "string", "enum": ["allow", "deny"], "description": "Approval decision for chat_approve."},
                 "option_id": {"type": "string", "description": "Optional specific ACP permission option ID for chat_approve."},
