@@ -528,7 +528,7 @@ class ChatSessionManager:
                 raise ValueError(f"等待 ACP {method} 响应超时") from exc
 
         hello = call("initialize", dict(protocolVersion=1, clientCapabilities={},
-                                        clientInfo=dict(name="agycircuit-chat", version="1.0.0")))
+                                        clientInfo=dict(name="agycircuit-chat", version="1.0.1")))
         if hello.get("protocolVersion") != 1:
             raise ValueError("服务端未协商 ACP v1")
         capabilities = hello.get("agentCapabilities", {})
