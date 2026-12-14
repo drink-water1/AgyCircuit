@@ -3,6 +3,13 @@
   "name": "agycircuit",
   "displayName": "AgyCircuit",
   "version": "1.0.0",
+  "author": {
+    "name": "duoheshui",
+    "url": "https://github.com/drink-water1"
+  },
+  "homepage": "https://github.com/drink-water1/AgyCircuit",
+  "repository": "https://github.com/drink-water1/AgyCircuit",
+  "license": "GPL-3.0-only",
   "description": "适用于 Antigravity 桌面 App 的图形化多 Agent 编排插件。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
