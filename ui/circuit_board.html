@@ -9828,8 +9828,10 @@ try {
     const state = { scroller, scrollTop, anchor: null };
     if (scrollTop <= 4) return state;
     const containerTop = scroller.getBoundingClientRect().top;
-    const nodes = body.querySelectorAll("[data-cli-session], [data-circuit-id], .sidebar-folder[data-folder-key]");
-    for (const el of nodes) {
+    // Prefer the first visible leaf card (session/flow) over folder containers so inserting
+    // items above it inside the same folder still keeps the viewed item pinned in place.
+    const cards = body.querySelectorAll("[data-cli-session], [data-circuit-id]");
+    for (const el of cards) {
       const rect = el.getBoundingClientRect();
       if (rect.height <= 0) continue;
       if (rect.bottom > containerTop + 2) {
@@ -9837,9 +9839,16 @@ try {
           state.anchor = { attr: "data-cli-session", val: el.getAttribute("data-cli-session"), offset: rect.top - containerTop };
         } else if (el.hasAttribute("data-circuit-id")) {
           state.anchor = { attr: "data-circuit-id", val: el.getAttribute("data-circuit-id"), offset: rect.top - containerTop };
-        } else if (el.hasAttribute("data-folder-key")) {
-          state.anchor = { attr: "data-folder-key", val: el.getAttribute("data-folder-key"), offset: rect.top - containerTop };
         }
+        return state;
+      }
+    }
+    const heads = body.querySelectorAll(".sidebar-folder-head[data-toggle-folder]");
+    for (const el of heads) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.bottom > containerTop + 2) {
+        state.anchor = { attr: "data-toggle-folder", val: el.getAttribute("data-toggle-folder"), offset: rect.top - containerTop };
         break;
       }
     }
@@ -14375,18 +14384,19 @@ try {
     mountTermJumpButton(pane, term, tab);
 
     // Frame-coalesced, row-crossing touch drag + smooth touch-momentum scrolling
-    // (zero sub-row redraw requests, zero synchronous sessionStorage writes while scrolling).
+    // (live maxTop on every frame, single-owner gesture lock so diagonal->vertical never jumps back).
     let touchStartX = 0;
     let touchStartY = 0;
     let touchLastY = 0;
     let touchLastT = 0;
     let touchVy = 0;
-    let touchVertical = false;
+    let touchMode = "idle"; // "idle" | "pending" | "vertical" | "passthrough"
     let touchVirtualTop = 0;
-    let touchMaxTop = 0;
     let touchRowH = 16;
     let touchLastRow = 0;
     let touchPendingPx = 0;
+
+    const getLiveMaxTop = vpEl => (vpEl ? Math.max(0, vpEl.scrollHeight - vpEl.clientHeight) : 0);
 
     const cancelTouchFlush = () => {
       if (tab.touchFlushRaf) {
@@ -14416,7 +14426,9 @@ try {
       }
       const delta = touchPendingPx;
       touchPendingPx = 0;
-      const res = applyVirtualScrollTop(vpEl, touchVirtualTop + delta, touchMaxTop, touchRowH, touchLastRow);
+      const liveMaxTop = getLiveMaxTop(vpEl);
+      touchRowH = getTermRowHeight(tab.xterm);
+      const res = applyVirtualScrollTop(vpEl, touchVirtualTop + delta, liveMaxTop, touchRowH, touchLastRow);
       touchVirtualTop = res.top;
       touchLastRow = res.row;
     };
@@ -14428,8 +14440,7 @@ try {
       let vel = initialVy;
       let prevTs = performance.now();
       let virtualTop = Number.isFinite(startTop) ? startTop : vpEl.scrollTop;
-      const maxTop = Math.max(0, vpEl.scrollHeight - vpEl.clientHeight);
-      const rowH = getTermRowHeight(tab.xterm);
+      let rowH = getTermRowHeight(tab.xterm);
       let lastRow = Math.round(virtualTop / rowH);
       const step = ts => {
         if (!tab.xterm || tab.isTouchDragging || document.hidden || !chatViewOpen || getActiveChatTab() !== tab) {
@@ -14446,11 +14457,13 @@ try {
           persistTermScrollState(tab);
           return;
         }
-        const nextTop = Math.max(0, Math.min(maxTop, virtualTop + vel * dt));
+        const liveMaxTop = getLiveMaxTop(vpEl);
+        rowH = getTermRowHeight(tab.xterm);
+        const nextTop = Math.max(0, Math.min(liveMaxTop, virtualTop + vel * dt));
         markUserScroll(tab);
         if (vel < 0) tab.stickToBottom = false;
-        const res = applyVirtualScrollTop(vpEl, nextTop, maxTop, rowH, lastRow);
-        const hitBound = nextTop === virtualTop && (nextTop <= 0 || nextTop >= maxTop);
+        const res = applyVirtualScrollTop(vpEl, nextTop, liveMaxTop, rowH, lastRow);
+        const hitBound = nextTop === virtualTop && (nextTop <= 0 || nextTop >= liveMaxTop);
         virtualTop = res.top;
         lastRow = res.row;
         if (hitBound) {
@@ -14475,16 +14488,18 @@ try {
         touchLastY = t.clientY;
         touchLastT = performance.now();
         touchVy = 0;
-        touchVertical = false;
         const vpEl = getTabViewportEl(tab);
+        const mouseMode = term.modes?.mouseTrackingMode;
+        const mouseActive = Boolean(mouseMode && mouseMode !== "none");
+        const canCustomScroll = !mouseActive && Boolean(vpEl) && (term.buffer?.active?.baseY || 0) > 0 && getLiveMaxTop(vpEl) > 0;
+        touchMode = canCustomScroll ? "pending" : "passthrough";
         touchVirtualTop = vpEl ? vpEl.scrollTop : 0;
-        touchMaxTop = vpEl ? Math.max(0, vpEl.scrollHeight - vpEl.clientHeight) : 0;
         touchRowH = getTermRowHeight(term);
         touchLastRow = Math.round(touchVirtualTop / touchRowH);
         tab.isTouchDragging = true;
       } else {
         tab.isTouchDragging = false;
-        touchVertical = false;
+        touchMode = "passthrough";
         touchVy = 0;
       }
     }, { capture: true, passive: true });
@@ -14492,7 +14507,7 @@ try {
     pane.addEventListener("touchmove", ev => {
       if (ev.touches.length !== 1) {
         tab.isTouchDragging = false;
-        touchVertical = false;
+        touchMode = "passthrough";
         touchVy = 0;
         cancelTouchFlush();
         return;
@@ -14503,54 +14518,78 @@ try {
       const dt = now - touchLastT;
       const totalY = Math.abs(t.clientY - touchStartY);
       const totalX = Math.abs(t.clientX - touchStartX);
-      if (!touchVertical && totalY > 0 && totalY >= totalX) {
-        touchVertical = true;
-      }
-      if (touchVertical && dy !== 0) {
-        markUserScroll(tab);
-        if (dy < 0) tab.stickToBottom = false;
-        if (dt > 0 && dt < 120) {
-          const instVy = Math.max(-4.5, Math.min(4.5, dy / dt));
-          touchVy = touchVy * 0.45 + instVy * 0.55;
+
+      if (touchMode === "pending") {
+        if (totalX === 0 && totalY === 0) {
+          touchLastY = t.clientY;
+          touchLastT = now;
+          return;
         }
-        const mouseMode = term.modes?.mouseTrackingMode;
-        const mouseActive = Boolean(mouseMode && mouseMode !== "none");
-        const vpEl = getTabViewportEl(tab);
-        if (!mouseActive && vpEl && (term.buffer?.active?.baseY || 0) > 0 && touchMaxTop > 0) {
-          if (ev.cancelable) ev.preventDefault();
-          ev.stopPropagation();
+        if (totalY >= totalX) {
+          const vpEl = getTabViewportEl(tab);
+          if (vpEl && getLiveMaxTop(vpEl) > 0) {
+            touchMode = "vertical";
+            touchVirtualTop = vpEl.scrollTop;
+            touchRowH = getTermRowHeight(term);
+            touchLastRow = Math.round(touchVirtualTop / touchRowH);
+            touchPendingPx = 0;
+          } else {
+            touchMode = "passthrough";
+          }
+        } else {
+          // Horizontal/diagonal start stays owned by native/xterm for the entire gesture.
+          touchMode = "passthrough";
+        }
+      }
+
+      if (touchMode === "vertical") {
+        if (ev.cancelable) ev.preventDefault();
+        ev.stopPropagation();
+        if (dy !== 0) {
+          markUserScroll(tab);
+          if (dy < 0) tab.stickToBottom = false;
+          if (dt > 0 && dt < 120) {
+            const instVy = Math.max(-4.5, Math.min(4.5, dy / dt));
+            touchVy = touchVy * 0.45 + instVy * 0.55;
+          }
           touchPendingPx += dy;
           if (!tab.touchFlushRaf) {
             tab.touchFlushRaf = requestAnimationFrame(flushTouchDrag);
           }
         }
+      } else if (touchMode === "passthrough" && dy !== 0) {
+        markUserScroll(tab);
+        if (dy < 0) tab.stickToBottom = false;
       }
+
       touchLastY = t.clientY;
       touchLastT = now;
     }, { capture: true, passive: false });
 
     const finishTouch = ev => {
+      const mode = touchMode;
+      touchMode = "idle";
       if (tab.touchFlushRaf) {
         cancelAnimationFrame(tab.touchFlushRaf);
         tab.touchFlushRaf = 0;
       }
-      if (touchPendingPx !== 0) flushTouchDrag();
-      const wasVertical = touchVertical;
+      if (mode === "vertical" && touchPendingPx !== 0) flushTouchDrag();
+      else touchPendingPx = 0;
       const v0 = touchVy;
       const age = performance.now() - touchLastT;
       const endTop = touchVirtualTop;
       tab.isTouchDragging = false;
-      touchVertical = false;
       touchVy = 0;
-      if (ev.type === "touchend" && wasVertical && age < 100 && Math.abs(v0) > 0.14) {
+      if (ev.type === "touchend" && mode === "vertical" && age < 100 && Math.abs(v0) > 0.14) {
+        const vpEl = getTabViewportEl(tab);
         const mouseMode = term.modes?.mouseTrackingMode;
         const mouseActive = Boolean(mouseMode && mouseMode !== "none");
-        if (!mouseActive && (term.buffer?.active?.baseY || 0) > 0 && touchMaxTop > 0) {
+        if (!mouseActive && vpEl && (term.buffer?.active?.baseY || 0) > 0 && getLiveMaxTop(vpEl) > 0) {
           startTouchMomentum(v0, endTop);
           return;
         }
       }
-      if (wasVertical) {
+      if (mode === "vertical" || mode === "passthrough") {
         captureTermScrollState(tab);
         persistTermScrollState(tab);
       }
