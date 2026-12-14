@@ -4769,8 +4769,8 @@ try {
   @media (max-width:540px) {
     #chat-controls #chat-workdir { flex:1 0 100%; }
     #chat-controls > button { padding-inline:7px; }
-    #term-keys:not([hidden]) { display:grid; grid-template-columns:1.3fr repeat(6,1fr) 1.3fr; gap:3px; padding-inline:4px; }
-    #term-keys button { min-width:0; padding:0; font-size:13px; }
+    #term-keys:not([hidden]) { display:grid; grid-template-columns:1.15fr 1fr 1fr 1.35fr repeat(4,0.85fr) 1.15fr; gap:3px; padding-inline:4px; }
+    #term-keys button { min-width:0; padding:0; font-size:12px; }
     #term-keys [data-key="bottom"] { font-size:0; }
     #term-keys [data-key="bottom"]::after { content:"↓ 底"; font-size:13px; }
   }
@@ -5056,6 +5056,7 @@ try {
                 <button class="btn" type="button" data-key="keyboard">键盘</button>
                 <button class="btn" type="button" data-key="esc">Esc</button>
                 <button class="btn" type="button" data-key="tab">Tab</button>
+                <button class="btn" type="button" data-key="altm" aria-label="Alt+M">Alt+M</button>
                 <button class="btn" type="button" data-key="up" aria-label="上箭头">↑</button>
                 <button class="btn" type="button" data-key="down" aria-label="下箭头">↓</button>
                 <button class="btn" type="button" data-key="left" aria-label="左箭头">←</button>
@@ -13628,7 +13629,7 @@ try {
   window.visualViewport?.addEventListener("resize", resizeFocusedTerm);
   window.visualViewport?.addEventListener("scroll", resizeFocusedTerm);
   window.addEventListener("resize", resizeFocusedTerm);
-  const touchKeys = {esc:"\x1b", tab:"\t", up:"A", down:"B", right:"C", left:"D"};
+  const touchKeys = {esc:"\x1b", tab:"\t", altm:"\x1bm", up:"A", down:"B", right:"C", left:"D"};
   $("term-keys").addEventListener("mousedown", ev => ev.preventDefault());
   $("term-keys").addEventListener("click", ev => {
     const key = ev.target.closest("button")?.dataset.key;
@@ -13644,7 +13645,7 @@ try {
     if (key === "keyboard") return term.focus();
     if (tab.state !== "running" || !Object.hasOwn(touchKeys, key)) return;
     const prefix = term.modes?.applicationCursorKeysMode ? "\x1bO" : "\x1b[";
-    enqueueTermWrite(tab, ["esc", "tab"].includes(key) ? touchKeys[key] : prefix + touchKeys[key]);
+    enqueueTermWrite(tab, ["esc", "tab", "altm"].includes(key) ? touchKeys[key] : prefix + touchKeys[key]);
   });
 
   function captureTermScrollState(tab) {
