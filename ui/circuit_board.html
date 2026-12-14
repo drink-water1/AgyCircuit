@@ -4191,7 +4191,8 @@ try {
   }
   .term-pane.is-active { display: block; }
   .term-pane .xterm { height: 100%; width: 100%; }
-  .term-pane .xterm-viewport { overflow-y: auto !important; -webkit-overflow-scrolling: touch; overscroll-behavior-y: contain; }
+  .term-pane .xterm-viewport { overflow-y: auto !important; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; will-change: scroll-position; }
+  .term-pane .xterm-screen { touch-action: pan-y; }
   .term-jump-bottom {
     position: absolute;
     z-index: 5;
@@ -6069,7 +6070,10 @@ try {
 
   function syncViewportHeightMode() {
     const compact = isCompactHeightViewport();
-    document.documentElement.dataset.compactHeight = String(compact);
+    const nextVal = String(compact);
+    if (document.documentElement.dataset.compactHeight !== nextVal) {
+      document.documentElement.dataset.compactHeight = nextVal;
+    }
     if (compact && activity.automatic) setActivityMode("");
     return compact;
   }
@@ -10821,7 +10825,7 @@ try {
     if (!nowHidden) reconcileOwnedDeliveries(true);
     refreshInBackground();
     if (nowHidden) {
-      if (typeof captureTermScrollState === "function") captureTermScrollState(getActiveChatTab());
+      if (typeof persistTermScrollState === "function") persistTermScrollState(getActiveChatTab());
       stopChatPoll();
     } else if (chatViewOpen) {
       if (resumedFromBackground && typeof restoreActiveTerminalAfterResume === "function") {
@@ -13616,11 +13620,14 @@ try {
     if (!sel) return;
     const list = chatSlotOptionList();
     const prev = selectedSlot || sel.value || preferredTermSlot();
-    sel.innerHTML = list.map(item => `<option value="${escapeHtml(item.slot)}">${escapeHtml(item.label)}</option>`).join("");
-    if (list.some(item => item.slot === prev)) sel.value = prev;
-    else if (list.length) sel.value = list[0].slot;
+    const signature = JSON.stringify(list);
+    if (sel.dataset.slotList !== signature) {
+      sel.dataset.slotList = signature;
+      sel.innerHTML = list.map(item => `<option value="${escapeHtml(item.slot)}">${escapeHtml(item.label)}</option>`).join("");
+    }
+    const targetVal = list.some(item => item.slot === prev) ? prev : (list[0]?.slot || "");
+    if (targetVal && sel.value !== targetVal) sel.value = targetVal;
     syncTermAutoApproveBtn();
-
   }
 
   function syncTermAutoApproveBtn() {
@@ -13656,9 +13663,23 @@ try {
     const bar = $("chat-tabs");
     if (!bar) return;
     if (!chatTabs.length) {
-      bar.innerHTML = "";
+      if (bar.dataset.renderKey !== "") {
+        bar.dataset.renderKey = "";
+        bar.innerHTML = "";
+      }
       return;
     }
+    const sig = JSON.stringify(chatTabs.map(tab => [
+      tab.id,
+      tab.id === activeChatTabId,
+      tab.state || "running",
+      termTabDisplayTitle(tab),
+      termTransportLabel(tab.slot, tab.transport),
+      tab.workdir || "",
+      tab.conversation_id || "",
+    ]));
+    if (bar.dataset.renderKey === sig) return;
+    bar.dataset.renderKey = sig;
     bar.innerHTML = chatTabs.map(tab => {
       const selected = tab.id === activeChatTabId;
       const proto = termTransportLabel(tab.slot, tab.transport);
@@ -13874,6 +13895,8 @@ try {
     const term = tab?.xterm;
     if (!term || !key) return;
     if (key === "bottom") {
+      stopTermMomentum(tab);
+      tab.lastUserScrollAt = 0;
       tab.stickToBottom = true;
       tab.savedScrollOffsetFromBottom = 0;
       restoreTermScrollState(tab, true);
@@ -13885,17 +13908,60 @@ try {
     enqueueTermWrite(tab, ["esc", "tab", "altm"].includes(key) ? touchKeys[key] : prefix + touchKeys[key]);
   });
 
-  function captureTermScrollState(tab) {
-    if (!tab || !tab.xterm || tab.isRestoringScroll || document.hidden) return;
-    if (!tab.paneEl || !tab.paneEl.classList.contains("is-active") || tab.paneEl.clientHeight < 60) return;
-    const buf = tab.xterm.buffer?.active;
-    if (!buf) return;
-    const offset = Math.max(0, buf.baseY - buf.viewportY);
-    // Ignore spurious 0-scrollTop reset when mobile WebKit collapses viewport during backgrounding
-    const vpEl = tab.paneEl.querySelector(".xterm-viewport");
-    if (vpEl && vpEl.clientHeight < 40) return;
-    tab.savedScrollOffsetFromBottom = offset;
-    tab.stickToBottom = offset <= 1;
+  function termScrollStorageKey(termId) {
+    return termId ? `agycircuit.term-scroll.${termId}` : "";
+  }
+
+  function loadSavedTermScrollState(termId) {
+    const key = termScrollStorageKey(termId);
+    if (!key) return null;
+    try {
+      const raw = sessionStorage.getItem(key);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== "object") return null;
+      return {
+        stickToBottom: parsed.stickToBottom !== false,
+        savedScrollOffsetFromBottom: Math.max(0, Number(parsed.savedScrollOffsetFromBottom) || 0),
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function persistTermScrollState(tab) {
+    if (!tab || !tab.term_id) return;
+    const key = termScrollStorageKey(tab.term_id);
+    if (!key) return;
+    try {
+      sessionStorage.setItem(key, JSON.stringify({
+        stickToBottom: tab.stickToBottom !== false,
+        savedScrollOffsetFromBottom: Math.max(0, Number(tab.savedScrollOffsetFromBottom) || 0),
+      }));
+    } catch {}
+  }
+
+  function getTabViewportEl(tab) {
+    if (!tab) return null;
+    if (tab.vpEl && tab.vpEl.isConnected) return tab.vpEl;
+    tab.vpEl = tab.paneEl?.querySelector(".xterm-viewport") || null;
+    return tab.vpEl;
+  }
+
+  function isUserScrollIntent(tab) {
+    if (!tab) return false;
+    return Boolean(
+      tab.isTouchDragging ||
+      tab.isPointerScrolling ||
+      tab.momentumRaf ||
+      (Date.now() - (tab.lastUserScrollAt || 0) < 900)
+    );
+  }
+
+  function stopTermMomentum(tab) {
+    if (!tab || !tab.momentumRaf) return;
+    cancelAnimationFrame(tab.momentumRaf);
+    tab.momentumRaf = 0;
   }
 
   function cancelPendingTermScrollRestore(tab) {
@@ -13905,6 +13971,62 @@ try {
       clearTimeout(tab.resumeRestoreTimer);
       tab.resumeRestoreTimer = null;
     }
+    if (tab.resumeRestoreTimer2) {
+      clearTimeout(tab.resumeRestoreTimer2);
+      tab.resumeRestoreTimer2 = null;
+    }
+    if (tab.guardRestoreRaf) {
+      cancelAnimationFrame(tab.guardRestoreRaf);
+      tab.guardRestoreRaf = 0;
+    }
+    if (tab.postRestoreRaf) {
+      cancelAnimationFrame(tab.postRestoreRaf);
+      tab.postRestoreRaf = 0;
+    }
+  }
+
+  function markUserScroll(tab) {
+    if (!tab) return;
+    tab.lastUserScrollAt = Date.now();
+    tab.ignoreNonUserScrollUntil = 0;
+    cancelPendingTermScrollRestore(tab);
+  }
+
+  function scheduleGuardScrollRestore(tab, forceBottom = false) {
+    if (!tab || tab.guardRestoreRaf) return;
+    tab.guardRestoreRaf = requestAnimationFrame(() => {
+      tab.guardRestoreRaf = 0;
+      if (!tab.xterm || document.hidden || !chatViewOpen || getActiveChatTab() !== tab) return;
+      if (isUserScrollIntent(tab)) return;
+      restoreTermScrollState(tab, forceBottom);
+    });
+  }
+
+  function captureTermScrollState(tab, { fromEvent = false } = {}) {
+    if (!tab || !tab.xterm || tab.isRestoringScroll || document.hidden) return;
+    if (fromEvent && Date.now() < (tab.ignoreNonUserScrollUntil || 0)) return;
+    const buf = tab.xterm.buffer?.active;
+    if (!buf) return;
+    const offset = Math.max(0, buf.baseY - buf.viewportY);
+    if (fromEvent && !isUserScrollIntent(tab)) {
+      // Ignore browser/WebView/background-refresh scroll resets that had no user input;
+      // if the viewport was knocked off bottom or collapsed to row 0 unexpectedly, snap it back.
+      if (buf.baseY > 0) {
+        if (tab.stickToBottom !== false && buf.viewportY < buf.baseY) {
+          scheduleGuardScrollRestore(tab, true);
+        } else if (
+          tab.stickToBottom === false &&
+          buf.viewportY === 0 &&
+          (buf.baseY - (tab.savedScrollOffsetFromBottom || 0)) > 2
+        ) {
+          scheduleGuardScrollRestore(tab, false);
+        }
+      }
+      return;
+    }
+    tab.savedScrollOffsetFromBottom = offset;
+    tab.stickToBottom = offset <= 1;
+    persistTermScrollState(tab);
   }
 
   function restoreTermScrollState(tab, forceBottom = false) {
@@ -13912,16 +14034,34 @@ try {
     const term = tab.xterm;
     const buf = term.buffer?.active;
     if (!buf) return;
+    stopTermMomentum(tab);
+    if (tab.postRestoreRaf) {
+      cancelAnimationFrame(tab.postRestoreRaf);
+      tab.postRestoreRaf = 0;
+    }
     tab.isRestoringScroll = true;
+    tab.ignoreNonUserScrollUntil = Date.now() + 260;
     try {
       if (forceBottom || tab.stickToBottom !== false) {
         tab.stickToBottom = true;
         tab.savedScrollOffsetFromBottom = 0;
+        persistTermScrollState(tab);
         term.scrollToBottom();
-        const vpEl = tab.paneEl?.querySelector(".xterm-viewport");
+        const vpEl = getTabViewportEl(tab);
         if (vpEl && vpEl.scrollHeight > vpEl.clientHeight) {
           vpEl.scrollTop = vpEl.scrollHeight;
         }
+        // Align once more on the next frame after xterm's async _innerRefresh updates scrollArea height.
+        tab.postRestoreRaf = requestAnimationFrame(() => {
+          tab.postRestoreRaf = 0;
+          if (!tab.xterm || document.hidden || isUserScrollIntent(tab) || tab.stickToBottom === false) return;
+          tab.ignoreNonUserScrollUntil = Date.now() + 180;
+          const b = tab.xterm.buffer?.active;
+          if (b && b.viewportY < b.baseY) tab.xterm.scrollToBottom();
+          const vp = getTabViewportEl(tab);
+          if (vp && vp.scrollHeight > vp.clientHeight) vp.scrollTop = vp.scrollHeight;
+          tab.syncJumpButton?.();
+        });
       } else {
         const targetLine = Math.max(0, buf.baseY - (tab.savedScrollOffsetFromBottom || 0));
         term.scrollToLine(targetLine);
@@ -13935,20 +14075,26 @@ try {
   function restoreActiveTerminalAfterResume() {
     const tab = getActiveChatTab();
     if (!tab || !tab.xterm || !chatViewOpen || document.hidden) return;
+    cancelPendingTermScrollRestore(tab);
     restoreTermScrollState(tab);
     requestAnimationFrame(() => {
-      if (!document.hidden && getActiveChatTab() === tab) {
+      if (!document.hidden && chatViewOpen && getActiveChatTab() === tab && !isUserScrollIntent(tab)) {
         fitActiveTerminal(false);
         restoreTermScrollState(tab);
       }
     });
-    clearTimeout(tab.resumeRestoreTimer);
     tab.resumeRestoreTimer = setTimeout(() => {
       tab.resumeRestoreTimer = null;
-      if (!document.hidden && chatViewOpen && getActiveChatTab() === tab) {
+      if (!document.hidden && chatViewOpen && getActiveChatTab() === tab && !isUserScrollIntent(tab)) {
         restoreTermScrollState(tab);
       }
-    }, 150);
+    }, 160);
+    tab.resumeRestoreTimer2 = setTimeout(() => {
+      tab.resumeRestoreTimer2 = null;
+      if (!document.hidden && chatViewOpen && getActiveChatTab() === tab && !isUserScrollIntent(tab)) {
+        restoreTermScrollState(tab);
+      }
+    }, 420);
   }
 
   function mountTermJumpButton(pane, term, tab) {
@@ -13957,10 +14103,17 @@ try {
     button.className = "term-jump-bottom";
     button.hidden = true;
     button.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v13m-6-6 6 6 6-6M5 21h14"/></svg>回到底部';
-    const sync = () => {
-      const buffer = term.buffer.active;
+    const flushSync = () => {
+      if (tab) tab.jumpSyncRaf = 0;
+      const buffer = term.buffer?.active;
+      if (!buffer) return;
       const hidden = buffer.viewportY >= buffer.baseY;
       if (button.hidden !== hidden) button.hidden = hidden;
+    };
+    const sync = () => {
+      if (!tab) { flushSync(); return; }
+      if (tab.jumpSyncRaf) return;
+      tab.jumpSyncRaf = requestAnimationFrame(flushSync);
     };
     if (tab) tab.syncJumpButton = sync;
     // Scroll this tab locally. Do not send End or focus the PTY on touch devices.
@@ -13971,23 +14124,25 @@ try {
     });
     button.addEventListener("click", () => {
       if (tab) {
+        stopTermMomentum(tab);
+        tab.lastUserScrollAt = 0;
         tab.stickToBottom = true;
         tab.savedScrollOffsetFromBottom = 0;
         restoreTermScrollState(tab, true);
       } else {
         term.scrollToBottom();
-        sync();
+        flushSync();
       }
     });
     pane.appendChild(button);
     term.onScroll(() => {
-      if (tab) captureTermScrollState(tab);
+      if (tab) captureTermScrollState(tab, { fromEvent: true });
       sync();
     });
     term.onWriteParsed?.(sync);
     term.onResize(sync);
     term.buffer.onBufferChange(sync);
-    sync();
+    flushSync();
   }
 
   function mountXtermForTab(tab) {
@@ -14016,17 +14171,175 @@ try {
     const fitAddon = typeof FitCtor === "function" ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(pane);
+    tab.paneEl = pane;
+    tab.xterm = term;
+    tab.fitAddon = fitAddon;
+    tab.vpEl = pane.querySelector(".xterm-viewport");
     mountTermJumpButton(pane, term, tab);
-    // User scroll/touch input always takes immediate priority over any background-resume restore.
-    pane.addEventListener("touchstart", () => cancelPendingTermScrollRestore(tab), { passive: true });
-    pane.addEventListener("touchmove", () => {
+
+    // Smooth touch-momentum scrolling + capture-phase user scroll intent tracking
+    // (zero layout reads during touchmove; xterm.js prevents native touch momentum).
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchLastY = 0;
+    let touchLastT = 0;
+    let touchVy = 0;
+    let touchVertical = false;
+
+    const startTouchMomentum = initialVy => {
+      const vpEl = getTabViewportEl(tab);
+      if (!vpEl) return;
+      stopTermMomentum(tab);
+      let vel = initialVy;
+      let prevTs = performance.now();
+      let carry = 0;
+      const step = ts => {
+        if (!tab.xterm || tab.isTouchDragging || document.hidden || !chatViewOpen || getActiveChatTab() !== tab) {
+          tab.momentumRaf = 0;
+          return;
+        }
+        const dt = Math.min(32, Math.max(1, ts - prevTs));
+        prevTs = ts;
+        vel *= Math.exp(-dt / 320);
+        if (Math.abs(vel) < 0.03) {
+          tab.momentumRaf = 0;
+          captureTermScrollState(tab);
+          return;
+        }
+        const delta = vel * dt + carry;
+        const px = Math.trunc(delta);
+        carry = delta - px;
+        if (px !== 0) {
+          const before = vpEl.scrollTop;
+          const maxTop = Math.max(0, vpEl.scrollHeight - vpEl.clientHeight);
+          const next = Math.max(0, Math.min(maxTop, before + px));
+          markUserScroll(tab);
+          if (px < 0) tab.stickToBottom = false;
+          vpEl.scrollTop = next;
+          if (next === before && (next === 0 || next >= maxTop)) {
+            tab.momentumRaf = 0;
+            captureTermScrollState(tab);
+            return;
+          }
+        }
+        tab.momentumRaf = requestAnimationFrame(step);
+      };
+      tab.momentumRaf = requestAnimationFrame(step);
+    };
+
+    pane.addEventListener("touchstart", ev => {
+      stopTermMomentum(tab);
       cancelPendingTermScrollRestore(tab);
-      captureTermScrollState(tab);
-    }, { passive: true });
+      if (ev.touches.length === 1) {
+        const t = ev.touches[0];
+        touchStartX = t.clientX;
+        touchStartY = t.clientY;
+        touchLastY = t.clientY;
+        touchLastT = performance.now();
+        touchVy = 0;
+        touchVertical = false;
+        tab.isTouchDragging = true;
+      } else {
+        tab.isTouchDragging = false;
+        touchVertical = false;
+        touchVy = 0;
+      }
+    }, { capture: true, passive: true });
+
+    pane.addEventListener("touchmove", ev => {
+      if (ev.touches.length !== 1) {
+        tab.isTouchDragging = false;
+        touchVertical = false;
+        touchVy = 0;
+        return;
+      }
+      const t = ev.touches[0];
+      const now = performance.now();
+      const dy = touchLastY - t.clientY; // positive = scroll down, negative = scroll up
+      const dt = now - touchLastT;
+      if (!touchVertical) {
+        const totalY = Math.abs(t.clientY - touchStartY);
+        const totalX = Math.abs(t.clientX - touchStartX);
+        if (totalY > 6 && totalY >= totalX) touchVertical = true;
+      }
+      if (touchVertical) {
+        markUserScroll(tab);
+        if (dy < -1) tab.stickToBottom = false;
+        if (dt > 0 && dt < 120) {
+          const instVy = Math.max(-4.5, Math.min(4.5, dy / dt));
+          touchVy = touchVy * 0.45 + instVy * 0.55;
+        }
+      }
+      touchLastY = t.clientY;
+      touchLastT = now;
+    }, { capture: true, passive: true });
+
+    const finishTouch = ev => {
+      const wasVertical = touchVertical;
+      const v0 = touchVy;
+      const age = performance.now() - touchLastT;
+      tab.isTouchDragging = false;
+      touchVertical = false;
+      touchVy = 0;
+      if (ev.type === "touchend" && wasVertical && age < 100 && Math.abs(v0) > 0.14) {
+        const mouseMode = term.modes?.mouseTrackingMode;
+        const mouseActive = Boolean(mouseMode && mouseMode !== "none");
+        if (!mouseActive && (term.buffer?.active?.baseY || 0) > 0) {
+          startTouchMomentum(v0);
+          return;
+        }
+      }
+      if (wasVertical) captureTermScrollState(tab);
+    };
+    pane.addEventListener("touchend", finishTouch, { capture: true, passive: true });
+    pane.addEventListener("touchcancel", finishTouch, { capture: true, passive: true });
+
     pane.addEventListener("wheel", ev => {
-      cancelPendingTermScrollRestore(tab);
+      stopTermMomentum(tab);
+      markUserScroll(tab);
       if (ev.deltaY < 0) tab.stickToBottom = false;
-    }, { passive: true });
+    }, { capture: true, passive: true });
+
+    pane.addEventListener("keydown", ev => {
+      if (ev.shiftKey && ["PageUp", "PageDown", "Home", "End"].includes(ev.key)) {
+        stopTermMomentum(tab);
+        markUserScroll(tab);
+        if (ev.key === "PageUp" || ev.key === "Home") tab.stickToBottom = false;
+      }
+    }, { capture: true, passive: true });
+
+    if (tab.vpEl) {
+      tab.vpEl.addEventListener("pointerdown", () => {
+        stopTermMomentum(tab);
+        tab.isPointerScrolling = true;
+        markUserScroll(tab);
+      }, { passive: true });
+      // Guard against silent WebKit/WebView scrollTop=0 resets on background refresh or repaint.
+      tab.vpEl.addEventListener("scroll", () => {
+        if (tab.isRestoringScroll || document.hidden) return;
+        if (Date.now() < (tab.ignoreNonUserScrollUntil || 0)) return;
+        if (isUserScrollIntent(tab)) return;
+        const vpEl = tab.vpEl;
+        const buf = tab.xterm?.buffer?.active;
+        if (!vpEl || !buf || buf.baseY <= 0) return;
+        if (vpEl.scrollTop === 0 && vpEl.scrollHeight > vpEl.clientHeight + 20) {
+          if (tab.stickToBottom !== false) {
+            scheduleGuardScrollRestore(tab, true);
+          } else if ((buf.baseY - (tab.savedScrollOffsetFromBottom || 0)) > 2) {
+            scheduleGuardScrollRestore(tab, false);
+          }
+        }
+      }, { passive: true });
+    }
+    const endPointerScroll = () => {
+      if (!tab.isPointerScrolling) return;
+      tab.isPointerScrolling = false;
+      tab.lastUserScrollAt = Date.now();
+      captureTermScrollState(tab);
+    };
+    tab.windowPointerUpHandler = endPointerScroll;
+    window.addEventListener("pointerup", endPointerScroll, { passive: true });
+    window.addEventListener("pointercancel", endPointerScroll, { passive: true });
 
     // Smart clipboard: Ctrl+C copies when text is selected; otherwise sends real SIGINT (\x03).
     // Ctrl+Shift+C always copies; Ctrl+V / Ctrl+Shift+V lets native paste fire (works in sandboxed iframes)
@@ -14098,28 +14411,36 @@ try {
     term.onData(data => {
       enqueueTermWrite(tab, data);
     });
-
-    tab.paneEl = pane;
-    tab.xterm = term;
-    tab.fitAddon = fitAddon;
   }
 
   function disposeTabXterm(tab) {
     if (!tab) return;
     termReadTokens.delete(tab.id);
+    stopTermMomentum(tab);
+    cancelPendingTermScrollRestore(tab);
+    if (tab.jumpSyncRaf) {
+      cancelAnimationFrame(tab.jumpSyncRaf);
+      tab.jumpSyncRaf = 0;
+    }
+    if (tab.fitDeferTimer) {
+      clearTimeout(tab.fitDeferTimer);
+      tab.fitDeferTimer = null;
+    }
+    if (tab.windowPointerUpHandler) {
+      window.removeEventListener("pointerup", tab.windowPointerUpHandler);
+      window.removeEventListener("pointercancel", tab.windowPointerUpHandler);
+      tab.windowPointerUpHandler = null;
+    }
     if (tab.pasteFallbackTimer) {
       clearTimeout(tab.pasteFallbackTimer);
       tab.pasteFallbackTimer = null;
-    }
-    if (tab.resumeRestoreTimer) {
-      clearTimeout(tab.resumeRestoreTimer);
-      tab.resumeRestoreTimer = null;
     }
     if (tab.xterm) {
       try { tab.xterm.dispose(); } catch {}
       tab.xterm = null;
     }
     tab.fitAddon = null;
+    tab.vpEl = null;
     if (tab.paneEl) {
       try { tab.paneEl.remove(); } catch {}
       tab.paneEl = null;
@@ -14138,6 +14459,14 @@ try {
   function fitActiveTerminal(focus = false) {
     const tab = getActiveChatTab();
     if (!tab || !tab.xterm || !chatViewOpen || document.hidden) return;
+    if (tab.isTouchDragging || tab.momentumRaf) {
+      clearTimeout(tab.fitDeferTimer);
+      tab.fitDeferTimer = setTimeout(() => {
+        tab.fitDeferTimer = null;
+        fitActiveTerminal(focus);
+      }, 140);
+      return;
+    }
     const vp = $("term-viewport");
     if (!vp || vp.clientWidth < 80 || vp.clientHeight < 60) return;
     const sizeKey = `${vp.clientWidth}x${vp.clientHeight}@${termFontSize}`;
@@ -14145,6 +14474,7 @@ try {
     const followBottom = tab.stickToBottom !== false;
     if (shouldFit) {
       tab.isRestoringScroll = true;
+      tab.ignoreNonUserScrollUntil = Date.now() + 260;
       try {
         tab.fitAddon.fit();
         tab.lastFitKey = sizeKey;
@@ -14231,29 +14561,49 @@ try {
         tab.term_id &&
         (tab.state === "running" || tab.state === "starting")
       ) {
+        const prevSeq = tab.after_seq || 0;
+        if (!tab.hasInitialReplay && prevSeq === 0) tab.replayingInitial = true;
+        const isReplayChunk = Boolean(tab.replayingInitial);
         const res = await callTool("agycircuit_manage", {
           action: "term_read",
           term_id: tab.term_id,
-          after_seq: tab.after_seq || 0,
-          wait_ms: 850,
+          after_seq: prevSeq,
+          wait_ms: isReplayChunk ? 0 : 850,
         }, 15000);
         if (termReadTokens.get(tab.id) !== token) break;
-        const prevSeq = tab.after_seq || 0;
-        const wasInitialReplay = !tab.hasInitialReplay && prevSeq === 0;
+        const moreReplay = isReplayChunk && Boolean(res?.has_more);
+        if (isReplayChunk && !moreReplay) {
+          tab.replayingInitial = false;
+          tab.hasInitialReplay = true;
+        }
         if (typeof res?.next_seq === "number") {
           tab.after_seq = Math.max(prevSeq, res.next_seq);
         }
         if (res?.data_b64 && tab.xterm) {
           tab.xterm.write(base64ToBytes(res.data_b64), () => {
-            if (wasInitialReplay) {
-              tab.hasInitialReplay = true;
-              restoreTermScrollState(tab, true);
+            if (!tab.xterm) return;
+            if (isReplayChunk) {
+              if (!isUserScrollIntent(tab)) {
+                if (!moreReplay) {
+                  restoreTermScrollState(tab, tab.stickToBottom !== false);
+                } else if (tab.stickToBottom !== false) {
+                  tab.ignoreNonUserScrollUntil = Date.now() + 180;
+                  tab.xterm.scrollToBottom();
+                }
+              }
+            } else if (tab.stickToBottom !== false && !isUserScrollIntent(tab)) {
+              const buf = tab.xterm.buffer?.active;
+              if (buf && buf.baseY > 0 && buf.viewportY < buf.baseY) {
+                restoreTermScrollState(tab, true);
+              } else {
+                tab.syncJumpButton?.();
+              }
             } else {
               tab.syncJumpButton?.();
             }
           });
-        } else if (wasInitialReplay) {
-          tab.hasInitialReplay = true;
+        } else if (isReplayChunk && !moreReplay && !isUserScrollIntent(tab)) {
+          restoreTermScrollState(tab, tab.stickToBottom !== false);
         }
         const prevState = tab.state;
         if (res?.state) tab.state = res.state;
@@ -14291,9 +14641,11 @@ try {
 
   function createTermTabObj(info = {}) {
     chatTabSeq += 1;
+    const termId = String(info.term_id || "");
+    const savedScroll = loadSavedTermScrollState(termId);
     return {
       id: "term-tab-" + chatTabSeq,
-      term_id: String(info.term_id || ""),
+      term_id: termId,
       slot: String(info.slot || preferredTermSlot()),
       workdir: String(info.workdir || ""),
       transport: String(info.transport || ""),
@@ -14312,16 +14664,29 @@ try {
       xterm: null,
       fitAddon: null,
       paneEl: null,
+      vpEl: null,
       writeQueue: Promise.resolve(),
       lastNativePasteAt: 0,
       pasteFallbackTimer: null,
       resumeRestoreTimer: null,
+      resumeRestoreTimer2: null,
+      fitDeferTimer: null,
+      guardRestoreRaf: 0,
+      postRestoreRaf: 0,
+      jumpSyncRaf: 0,
+      momentumRaf: 0,
+      windowPointerUpHandler: null,
       pasteInFlight: false,
-      stickToBottom: true,
-      savedScrollOffsetFromBottom: 0,
+      stickToBottom: savedScroll ? savedScroll.stickToBottom : true,
+      savedScrollOffsetFromBottom: savedScroll ? savedScroll.savedScrollOffsetFromBottom : 0,
       isRestoringScroll: false,
+      isTouchDragging: false,
+      isPointerScrolling: false,
+      lastUserScrollAt: 0,
+      ignoreNonUserScrollUntil: 0,
       lastFitKey: "",
       hasInitialReplay: false,
+      replayingInitial: false,
       syncJumpButton: null,
     };
   }
@@ -14492,6 +14857,7 @@ try {
       if (!host) throw new Error("连接已中断，终端是否关闭尚未确认。");
       termRetiredIds.add(tid);
       if (termRetiredIds.size > 128) termRetiredIds.delete(termRetiredIds.values().next().value);
+      try { sessionStorage.removeItem(termScrollStorageKey(tid)); } catch {}
       try {
         await callTool("agycircuit_manage", {action:"term_close", term_id:tid}, 8000);
       } catch (error) {
