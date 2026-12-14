@@ -9786,6 +9786,92 @@ try {
   }
 
   const dailyFoldState = new Map();
+  const dailyFolderLimit = new Map();
+  const DEFAULT_FOLDER_VISIBLE_ITEMS = 30;
+  let sidebarTouchActive = false;
+  let sidebarLastScrollAt = 0;
+  let sidebarScrollSettleTimer = null;
+  let sidebarDeferredRender = false;
+
+  function getSidebarScrollContainer() {
+    const body = $("sidebar-body");
+    const aside = $("nav-sidebar");
+    if (!body) return aside;
+    if (!aside) return body;
+    const bodyOverflow = getComputedStyle(body).overflowY;
+    if (bodyOverflow === "visible" || bodyOverflow === "clip") return aside;
+    if (body.scrollHeight <= body.clientHeight + 1 && aside.scrollHeight > aside.clientHeight + 1) {
+      return aside;
+    }
+    return body;
+  }
+
+  function isSidebarUserScrolling() {
+    return sidebarTouchActive || (Date.now() - sidebarLastScrollAt < 220);
+  }
+
+  function scheduleSidebarScrollSettle() {
+    clearTimeout(sidebarScrollSettleTimer);
+    sidebarScrollSettleTimer = setTimeout(() => {
+      sidebarScrollSettleTimer = null;
+      if (sidebarTouchActive) return;
+      if (sidebarDeferredRender && sidebarOpen) {
+        sidebarDeferredRender = false;
+        renderSidebar({ immediate: true });
+      }
+    }, 240);
+  }
+
+  function captureSidebarScrollAnchor(scroller, body) {
+    if (!scroller || !body) return null;
+    const scrollTop = scroller.scrollTop;
+    const state = { scroller, scrollTop, anchor: null };
+    if (scrollTop <= 4) return state;
+    const containerTop = scroller.getBoundingClientRect().top;
+    const nodes = body.querySelectorAll("[data-cli-session], [data-circuit-id], .sidebar-folder[data-folder-key]");
+    for (const el of nodes) {
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) continue;
+      if (rect.bottom > containerTop + 2) {
+        if (el.hasAttribute("data-cli-session")) {
+          state.anchor = { attr: "data-cli-session", val: el.getAttribute("data-cli-session"), offset: rect.top - containerTop };
+        } else if (el.hasAttribute("data-circuit-id")) {
+          state.anchor = { attr: "data-circuit-id", val: el.getAttribute("data-circuit-id"), offset: rect.top - containerTop };
+        } else if (el.hasAttribute("data-folder-key")) {
+          state.anchor = { attr: "data-folder-key", val: el.getAttribute("data-folder-key"), offset: rect.top - containerTop };
+        }
+        break;
+      }
+    }
+    return state;
+  }
+
+  function findSidebarAnchorEl(body, anchor) {
+    if (!body || !anchor || !anchor.attr) return null;
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return body.querySelector(`[${anchor.attr}="${CSS.escape(anchor.val)}"]`);
+    }
+    for (const el of body.querySelectorAll(`[${anchor.attr}]`)) {
+      if (el.getAttribute(anchor.attr) === anchor.val) return el;
+    }
+    return null;
+  }
+
+  function restoreSidebarScrollAnchor(saved, body) {
+    if (!saved || !saved.scroller) return;
+    const scroller = saved.scroller;
+    scroller.scrollTop = saved.scrollTop;
+    if (!saved.anchor || !body) return;
+    const target = findSidebarAnchorEl(body, saved.anchor);
+    if (!target) return;
+    const rect = target.getBoundingClientRect();
+    if (rect.height <= 0) return;
+    const containerTop = scroller.getBoundingClientRect().top;
+    const delta = (rect.top - containerTop) - saved.anchor.offset;
+    if (Math.abs(delta) >= 1) {
+      scroller.scrollTop = Math.max(0, scroller.scrollTop + delta);
+    }
+  }
   let dailyRowsByKey = new Map();
   function dailyPathKey(wd) {
     const raw = String(wd || "").trim();
@@ -10384,6 +10470,16 @@ try {
     return ordered.map((g, index) => {
       const collapsed = dailyFoldState.get(g.key) ?? !(forceExpand || g.key === curProjKey || (!ordered.some(x => x.key === curProjKey) && index === 0));
       const pathAttr = g.title ? ` data-folder-path="${escapeHtml(g.title)}"` : "";
+      let itemsHtml = "";
+      if (!collapsed) {
+        const baseLimit = forceExpand ? 60 : DEFAULT_FOLDER_VISIBLE_ITEMS;
+        const limit = Math.max(baseLimit, dailyFolderLimit.get(g.key) || baseLimit);
+        const visibleItems = g.items.length > limit ? g.items.slice(0, limit) : g.items;
+        const remain = g.items.length - visibleItems.length;
+        itemsHtml = visibleItems.map(renderItemHtml).join("") + (remain > 0
+          ? `<div class="session-more-wrap"><button class="explorer-act-btn" type="button" data-folder-more="${escapeHtml(g.key)}">展开更多（剩余 ${remain} 条）</button></div>`
+          : "");
+      }
       return `
         <div class="sidebar-folder" data-folder-key="${escapeHtml(g.key)}" data-collapsed="${collapsed}">
           <button class="sidebar-folder-head" type="button" data-toggle-folder="${escapeHtml(g.key)}" aria-expanded="${!collapsed}"${pathAttr}>
@@ -10392,7 +10488,7 @@ try {
             <span class="sidebar-folder-name">${escapeHtml(g.name)}${g.branch ? `<span class="daily-branch">${escapeHtml(g.branch)}</span>` : ""}</span>
             <span class="sidebar-folder-cnt">${g.items.length}</span>
           </button>
-          <div class="sidebar-folder-items">${g.items.map(renderItemHtml).join("")}</div>
+          <div class="sidebar-folder-items">${itemsHtml}</div>
         </div>
       `;
     }).join("");
@@ -10464,13 +10560,14 @@ try {
     const slot = $("history-slot").value;
     if (slot && $("session-slot-filter").value && $("session-slot-filter").value !== slot) $("session-slot-filter").value = "";
     dailyFoldState.clear();
+    dailyFolderLimit.clear();
     loadCliHistory().catch(err => notify(err.message, true));
   });
   $("nav-kind").addEventListener("change", () => {
-    dailyFoldState.clear(); sessionLimit = 40; listRenderKey = ""; renderSidebar();
+    dailyFoldState.clear(); dailyFolderLimit.clear(); sessionLimit = 40; listRenderKey = ""; renderSidebar({ immediate: true });
   });
 
-  function renderSidebar() {
+  function renderSidebar({ immediate = false } = {}) {
     if (!sidebarOpen) return;
     const selected = current?.circuit;
     const curKey = selected ? dailyProjectKey(selected) : "";
@@ -10542,11 +10639,20 @@ try {
     note.hidden = false;
     note.textContent = errors.join("；") || total;
     note.dataset.tone = errors.length ? "warn" : "";
-    const key = JSON.stringify([kind,query,target,curKey,selected?.id,pendingDeleteCircuitId,[...dailyFoldState],
+    const emptyState = items.length ? "" : (wantSessions && (cliHistoryBusy || sessionSearchBusy)
+      ? "loading"
+      : (wantSessions && onlyRecorded && kind !== "live" ? "empty-recorded" : "empty"));
+    const key = JSON.stringify([kind,query,target,curKey,selected?.id,pendingDeleteCircuitId,[...dailyFoldState],[...dailyFolderLimit],
       shownFlows.map(f => [f.id,f.title,f.status,f.stopping,f.manual_closed,f.attention_nodes,f.done_nodes,f.total_nodes,f.workdir,f.updated_at]),
       entries.map(r => [r.key,r.updated_at,r.native?.title,r.refs.map(m => [m.circuit_id,m.node_id,m.node_status,m.node_label,m.circuit_title,m.can_resume]),r.tabs.map(t => [t.id,t.title,t.state])]),
-      sessionLimit,sessionHasMore,total,errors,Array.from(labels.values(),p=>[p.key,p.name,p.branch])]);
+      sessionLimit,sessionHasMore,emptyState,Array.from(labels.values(),p=>[p.key,p.name,p.branch])]);
     if (key === listRenderKey) return;
+    if (!immediate && isSidebarUserScrolling()) {
+      sidebarDeferredRender = true;
+      scheduleSidebarScrollSettle();
+      return;
+    }
+    sidebarDeferredRender = false;
     listRenderKey = key;
     const projectLabel = entry => labels.get(dailyProjectKey(entry.flow || entry)) || {key:"__other__",name:"未归类"};
     const cards = renderProjectFoldersHtml(items, projectLabel,
@@ -10557,9 +10663,10 @@ try {
     const extra = !items.length && wantSessions && onlyRecorded && kind !== "live" && !sessionSearchBusy ?
       '<div class="session-more-wrap"><button class="explorer-act-btn" type="button" data-show-all-sessions>显示未记录节点</button></div>' : "";
     const empty = wantSessions && (cliHistoryBusy || sessionSearchBusy) ? "正在读取…" : "暂无匹配记录";
-    const top = body.scrollTop;
+    const scroller = getSidebarScrollContainer();
+    const savedAnchor = captureSidebarScrollAnchor(scroller, body);
     body.innerHTML = (cards || `<div class="explorer-empty">${empty}</div>`) + more + extra;
-    body.scrollTop = top;
+    restoreSidebarScrollAnchor(savedAnchor, body);
   }
 
   function openRenameDialog(targetCircuit) {
@@ -10839,6 +10946,9 @@ try {
       restoreActiveTerminalAfterResume();
     }
   });
+  window.addEventListener("pagehide", () => {
+    if (typeof persistTermScrollState === "function") persistTermScrollState(getActiveChatTab());
+  });
   window.addEventListener("focus", () => {
     reconcileOwnedDeliveries(true);
   });
@@ -11075,38 +11185,41 @@ try {
 
   $("sidebar-search").addEventListener("input", () => {
     dailyFoldState.clear();
+    dailyFolderLimit.clear();
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(false);
   });
   $("session-project-filter").addEventListener("change", () => {
     dailyFoldState.clear();
+    dailyFolderLimit.clear();
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(true);
   });
   $("session-slot-filter").addEventListener("change", () => {
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(true);
   });
   $("session-status-filter").addEventListener("change", () => {
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(true);
   });
   $("session-only-recorded")?.addEventListener("change", () => {
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(true);
   });
   $("btn-reset-session-filters")?.addEventListener("click", () => {
     dailyFoldState.clear();
+    dailyFolderLimit.clear();
     $("nav-kind").value = "all";
     $("history-slot").value = "";
     cliHistoryRequest++; cliHistorySlot = ""; cliHistoryError = ""; cliHistoryBusy = false; cliHistoryRows = [];
@@ -11118,7 +11231,7 @@ try {
     if ($("session-only-recorded")) $("session-only-recorded").checked = true;
     sessionLimit = 40;
     listRenderKey = "";
-    renderSidebar();
+    renderSidebar({ immediate: true });
     scheduleSessionSearch(true);
   });
   $("launch-slot-grid")?.addEventListener("click", ev => {
@@ -11240,8 +11353,33 @@ try {
       hideFolderPathTip();
     }
   });
+  for (const scrollEl of [$("sidebar-body"), $("nav-sidebar")].filter(Boolean)) {
+    scrollEl.addEventListener("scroll", () => {
+      hideFolderPathTip();
+      sidebarLastScrollAt = Date.now();
+      scheduleSidebarScrollSettle();
+    }, { passive: true });
+    scrollEl.addEventListener("wheel", () => {
+      sidebarLastScrollAt = Date.now();
+      scheduleSidebarScrollSettle();
+    }, { passive: true });
+    scrollEl.addEventListener("touchstart", () => {
+      sidebarTouchActive = true;
+      sidebarLastScrollAt = Date.now();
+      clearTimeout(sidebarScrollSettleTimer);
+    }, { passive: true });
+    scrollEl.addEventListener("touchmove", () => {
+      sidebarLastScrollAt = Date.now();
+    }, { passive: true });
+    const endSidebarTouch = () => {
+      sidebarTouchActive = false;
+      sidebarLastScrollAt = Date.now();
+      scheduleSidebarScrollSettle();
+    };
+    scrollEl.addEventListener("touchend", endSidebarTouch, { passive: true });
+    scrollEl.addEventListener("touchcancel", endSidebarTouch, { passive: true });
+  }
   $("sidebar-body").addEventListener("mouseleave", hideFolderPathTip);
-  $("sidebar-body").addEventListener("scroll", hideFolderPathTip, { passive: true });
   $("sidebar-body").addEventListener("focusin", ev => {
     const head = ev.target.closest(".sidebar-folder-head[data-folder-path]");
     if (head) showFolderPathTip(head);
@@ -11279,7 +11417,19 @@ try {
       if (fk) {
         dailyFoldState.set(fk, folderBtn.getAttribute("aria-expanded") === "true");
         listRenderKey = "";
-        renderSidebar();
+        renderSidebar({ immediate: true });
+      }
+      return;
+    }
+    const folderMoreBtn = ev.target.closest("[data-folder-more]");
+    if (folderMoreBtn) {
+      ev.stopPropagation();
+      const fk = folderMoreBtn.dataset.folderMore;
+      if (fk) {
+        const cur = dailyFolderLimit.get(fk) || DEFAULT_FOLDER_VISIBLE_ITEMS;
+        dailyFolderLimit.set(fk, cur + 40);
+        listRenderKey = "";
+        renderSidebar({ immediate: true });
       }
       return;
     }
@@ -11332,7 +11482,7 @@ try {
       ev.stopPropagation();
       if ($("session-only-recorded")) $("session-only-recorded").checked = false;
       listRenderKey = "";
-      renderSidebar();
+      renderSidebar({ immediate: true });
       scheduleSessionSearch(true);
       return;
     }
@@ -11372,7 +11522,7 @@ try {
             }
           }, 3500);
           listRenderKey = "";
-          renderSidebar();
+          renderSidebar({ immediate: true });
           return;
         }
         actBtn.disabled = true;
@@ -13931,14 +14081,44 @@ try {
 
   function persistTermScrollState(tab) {
     if (!tab || !tab.term_id) return;
+    if (tab.persistScrollTimer) {
+      clearTimeout(tab.persistScrollTimer);
+      tab.persistScrollTimer = null;
+    }
     const key = termScrollStorageKey(tab.term_id);
     if (!key) return;
+    const stick = tab.stickToBottom !== false;
+    const offset = Math.max(0, Number(tab.savedScrollOffsetFromBottom) || 0);
+    const sig = `${stick ? 1 : 0}:${offset}`;
+    if (tab.lastPersistedScrollSig === sig) return;
+    tab.lastPersistedScrollSig = sig;
     try {
       sessionStorage.setItem(key, JSON.stringify({
-        stickToBottom: tab.stickToBottom !== false,
-        savedScrollOffsetFromBottom: Math.max(0, Number(tab.savedScrollOffsetFromBottom) || 0),
+        stickToBottom: stick,
+        savedScrollOffsetFromBottom: offset,
       }));
     } catch {}
+  }
+
+  function schedulePersistTermScrollState(tab) {
+    if (!tab || !tab.term_id) return;
+    if (tab.persistScrollTimer) clearTimeout(tab.persistScrollTimer);
+    tab.persistScrollTimer = setTimeout(() => {
+      tab.persistScrollTimer = null;
+      if (tab.isTouchDragging || tab.momentumRaf || tab.isPointerScrolling) {
+        schedulePersistTermScrollState(tab);
+        return;
+      }
+      persistTermScrollState(tab);
+    }, 280);
+  }
+
+  function getTermRowHeight(term) {
+    const core = term?._core;
+    const h = core?.viewport?._currentRowHeight
+      || core?._renderService?.dimensions?.css?.cell?.height
+      || (termFontSize * 1.18);
+    return Number.isFinite(h) && h > 4 ? h : 16;
   }
 
   function getTabViewportEl(tab) {
@@ -14026,7 +14206,7 @@ try {
     }
     tab.savedScrollOffsetFromBottom = offset;
     tab.stickToBottom = offset <= 1;
-    persistTermScrollState(tab);
+    schedulePersistTermScrollState(tab);
   }
 
   function restoreTermScrollState(tab, forceBottom = false) {
@@ -14045,7 +14225,7 @@ try {
       if (forceBottom || tab.stickToBottom !== false) {
         tab.stickToBottom = true;
         tab.savedScrollOffsetFromBottom = 0;
-        persistTermScrollState(tab);
+        schedulePersistTermScrollState(tab);
         term.scrollToBottom();
         const vpEl = getTabViewportEl(tab);
         if (vpEl && vpEl.scrollHeight > vpEl.clientHeight) {
@@ -14171,31 +14351,90 @@ try {
     const fitAddon = typeof FitCtor === "function" ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(pane);
+    // Avoid full-viewport redraw requests when sub-row scrollTop movement doesn't change ydisp.
+    const core = term._core;
+    if (core && typeof core.scrollLines === "function") {
+      const origScrollLines = core.scrollLines.bind(core);
+      core.scrollLines = (disp, suppressScrollEvent, source = 0) => {
+        if (source === 1) {
+          if (disp === 0) return;
+          const activeBuf = term.buffer?.active;
+          if (activeBuf) {
+            const prev = activeBuf.viewportY;
+            const next = Math.max(0, Math.min(activeBuf.baseY, prev + disp));
+            if (next === prev) return;
+          }
+        }
+        return origScrollLines(disp, suppressScrollEvent, source);
+      };
+    }
     tab.paneEl = pane;
     tab.xterm = term;
     tab.fitAddon = fitAddon;
     tab.vpEl = pane.querySelector(".xterm-viewport");
     mountTermJumpButton(pane, term, tab);
 
-    // Smooth touch-momentum scrolling + capture-phase user scroll intent tracking
-    // (zero layout reads during touchmove; xterm.js prevents native touch momentum).
+    // Frame-coalesced, row-crossing touch drag + smooth touch-momentum scrolling
+    // (zero sub-row redraw requests, zero synchronous sessionStorage writes while scrolling).
     let touchStartX = 0;
     let touchStartY = 0;
     let touchLastY = 0;
     let touchLastT = 0;
     let touchVy = 0;
     let touchVertical = false;
+    let touchVirtualTop = 0;
+    let touchMaxTop = 0;
+    let touchRowH = 16;
+    let touchLastRow = 0;
+    let touchPendingPx = 0;
 
-    const startTouchMomentum = initialVy => {
+    const cancelTouchFlush = () => {
+      if (tab.touchFlushRaf) {
+        cancelAnimationFrame(tab.touchFlushRaf);
+        tab.touchFlushRaf = 0;
+      }
+      touchPendingPx = 0;
+    };
+
+    const applyVirtualScrollTop = (vpEl, nextTop, maxTop, rowH, prevRow) => {
+      const clamped = Math.max(0, Math.min(maxTop, nextTop));
+      const targetRow = Math.round(clamped / rowH);
+      const hitEdge = (clamped <= 0 && vpEl.scrollTop > 0) || (clamped >= maxTop && vpEl.scrollTop < maxTop);
+      if (targetRow !== prevRow || hitEdge) {
+        vpEl.scrollTop = Math.round(clamped);
+        return { top: clamped, row: targetRow, moved: true };
+      }
+      return { top: clamped, row: prevRow, moved: false };
+    };
+
+    const flushTouchDrag = () => {
+      tab.touchFlushRaf = 0;
+      const vpEl = getTabViewportEl(tab);
+      if (!vpEl || !tab.xterm || touchPendingPx === 0) {
+        touchPendingPx = 0;
+        return;
+      }
+      const delta = touchPendingPx;
+      touchPendingPx = 0;
+      const res = applyVirtualScrollTop(vpEl, touchVirtualTop + delta, touchMaxTop, touchRowH, touchLastRow);
+      touchVirtualTop = res.top;
+      touchLastRow = res.row;
+    };
+
+    const startTouchMomentum = (initialVy, startTop) => {
       const vpEl = getTabViewportEl(tab);
       if (!vpEl) return;
       stopTermMomentum(tab);
       let vel = initialVy;
       let prevTs = performance.now();
-      let carry = 0;
+      let virtualTop = Number.isFinite(startTop) ? startTop : vpEl.scrollTop;
+      const maxTop = Math.max(0, vpEl.scrollHeight - vpEl.clientHeight);
+      const rowH = getTermRowHeight(tab.xterm);
+      let lastRow = Math.round(virtualTop / rowH);
       const step = ts => {
         if (!tab.xterm || tab.isTouchDragging || document.hidden || !chatViewOpen || getActiveChatTab() !== tab) {
           tab.momentumRaf = 0;
+          persistTermScrollState(tab);
           return;
         }
         const dt = Math.min(32, Math.max(1, ts - prevTs));
@@ -14204,23 +14443,21 @@ try {
         if (Math.abs(vel) < 0.03) {
           tab.momentumRaf = 0;
           captureTermScrollState(tab);
+          persistTermScrollState(tab);
           return;
         }
-        const delta = vel * dt + carry;
-        const px = Math.trunc(delta);
-        carry = delta - px;
-        if (px !== 0) {
-          const before = vpEl.scrollTop;
-          const maxTop = Math.max(0, vpEl.scrollHeight - vpEl.clientHeight);
-          const next = Math.max(0, Math.min(maxTop, before + px));
-          markUserScroll(tab);
-          if (px < 0) tab.stickToBottom = false;
-          vpEl.scrollTop = next;
-          if (next === before && (next === 0 || next >= maxTop)) {
-            tab.momentumRaf = 0;
-            captureTermScrollState(tab);
-            return;
-          }
+        const nextTop = Math.max(0, Math.min(maxTop, virtualTop + vel * dt));
+        markUserScroll(tab);
+        if (vel < 0) tab.stickToBottom = false;
+        const res = applyVirtualScrollTop(vpEl, nextTop, maxTop, rowH, lastRow);
+        const hitBound = nextTop === virtualTop && (nextTop <= 0 || nextTop >= maxTop);
+        virtualTop = res.top;
+        lastRow = res.row;
+        if (hitBound) {
+          tab.momentumRaf = 0;
+          captureTermScrollState(tab);
+          persistTermScrollState(tab);
+          return;
         }
         tab.momentumRaf = requestAnimationFrame(step);
       };
@@ -14229,6 +14466,7 @@ try {
 
     pane.addEventListener("touchstart", ev => {
       stopTermMomentum(tab);
+      cancelTouchFlush();
       cancelPendingTermScrollRestore(tab);
       if (ev.touches.length === 1) {
         const t = ev.touches[0];
@@ -14238,6 +14476,11 @@ try {
         touchLastT = performance.now();
         touchVy = 0;
         touchVertical = false;
+        const vpEl = getTabViewportEl(tab);
+        touchVirtualTop = vpEl ? vpEl.scrollTop : 0;
+        touchMaxTop = vpEl ? Math.max(0, vpEl.scrollHeight - vpEl.clientHeight) : 0;
+        touchRowH = getTermRowHeight(term);
+        touchLastRow = Math.round(touchVirtualTop / touchRowH);
         tab.isTouchDragging = true;
       } else {
         tab.isTouchDragging = false;
@@ -14251,45 +14494,66 @@ try {
         tab.isTouchDragging = false;
         touchVertical = false;
         touchVy = 0;
+        cancelTouchFlush();
         return;
       }
       const t = ev.touches[0];
       const now = performance.now();
       const dy = touchLastY - t.clientY; // positive = scroll down, negative = scroll up
       const dt = now - touchLastT;
-      if (!touchVertical) {
-        const totalY = Math.abs(t.clientY - touchStartY);
-        const totalX = Math.abs(t.clientX - touchStartX);
-        if (totalY > 6 && totalY >= totalX) touchVertical = true;
+      const totalY = Math.abs(t.clientY - touchStartY);
+      const totalX = Math.abs(t.clientX - touchStartX);
+      if (!touchVertical && totalY > 0 && totalY >= totalX) {
+        touchVertical = true;
       }
-      if (touchVertical) {
+      if (touchVertical && dy !== 0) {
         markUserScroll(tab);
-        if (dy < -1) tab.stickToBottom = false;
+        if (dy < 0) tab.stickToBottom = false;
         if (dt > 0 && dt < 120) {
           const instVy = Math.max(-4.5, Math.min(4.5, dy / dt));
           touchVy = touchVy * 0.45 + instVy * 0.55;
         }
+        const mouseMode = term.modes?.mouseTrackingMode;
+        const mouseActive = Boolean(mouseMode && mouseMode !== "none");
+        const vpEl = getTabViewportEl(tab);
+        if (!mouseActive && vpEl && (term.buffer?.active?.baseY || 0) > 0 && touchMaxTop > 0) {
+          if (ev.cancelable) ev.preventDefault();
+          ev.stopPropagation();
+          touchPendingPx += dy;
+          if (!tab.touchFlushRaf) {
+            tab.touchFlushRaf = requestAnimationFrame(flushTouchDrag);
+          }
+        }
       }
       touchLastY = t.clientY;
       touchLastT = now;
-    }, { capture: true, passive: true });
+    }, { capture: true, passive: false });
 
     const finishTouch = ev => {
+      if (tab.touchFlushRaf) {
+        cancelAnimationFrame(tab.touchFlushRaf);
+        tab.touchFlushRaf = 0;
+      }
+      if (touchPendingPx !== 0) flushTouchDrag();
       const wasVertical = touchVertical;
       const v0 = touchVy;
       const age = performance.now() - touchLastT;
+      const endTop = touchVirtualTop;
       tab.isTouchDragging = false;
       touchVertical = false;
       touchVy = 0;
       if (ev.type === "touchend" && wasVertical && age < 100 && Math.abs(v0) > 0.14) {
         const mouseMode = term.modes?.mouseTrackingMode;
         const mouseActive = Boolean(mouseMode && mouseMode !== "none");
-        if (!mouseActive && (term.buffer?.active?.baseY || 0) > 0) {
-          startTouchMomentum(v0);
+        if (!mouseActive && (term.buffer?.active?.baseY || 0) > 0 && touchMaxTop > 0) {
+          startTouchMomentum(v0, endTop);
           return;
         }
       }
-      if (wasVertical) captureTermScrollState(tab);
+      if (wasVertical) {
+        captureTermScrollState(tab);
+        persistTermScrollState(tab);
+      }
     };
     pane.addEventListener("touchend", finishTouch, { capture: true, passive: true });
     pane.addEventListener("touchcancel", finishTouch, { capture: true, passive: true });
@@ -14336,6 +14600,7 @@ try {
       tab.isPointerScrolling = false;
       tab.lastUserScrollAt = Date.now();
       captureTermScrollState(tab);
+      persistTermScrollState(tab);
     };
     tab.windowPointerUpHandler = endPointerScroll;
     window.addEventListener("pointerup", endPointerScroll, { passive: true });
@@ -14418,6 +14683,14 @@ try {
     termReadTokens.delete(tab.id);
     stopTermMomentum(tab);
     cancelPendingTermScrollRestore(tab);
+    if (tab.touchFlushRaf) {
+      cancelAnimationFrame(tab.touchFlushRaf);
+      tab.touchFlushRaf = 0;
+    }
+    if (tab.persistScrollTimer) {
+      clearTimeout(tab.persistScrollTimer);
+      tab.persistScrollTimer = null;
+    }
     if (tab.jumpSyncRaf) {
       cancelAnimationFrame(tab.jumpSyncRaf);
       tab.jumpSyncRaf = 0;
@@ -14675,6 +14948,9 @@ try {
       postRestoreRaf: 0,
       jumpSyncRaf: 0,
       momentumRaf: 0,
+      touchFlushRaf: 0,
+      persistScrollTimer: null,
+      lastPersistedScrollSig: "",
       windowPointerUpHandler: null,
       pasteInFlight: false,
       stickToBottom: savedScroll ? savedScroll.stickToBottom : true,
