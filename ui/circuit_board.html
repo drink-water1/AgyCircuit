@@ -10586,10 +10586,25 @@ try {
     ensurePolling();
     if (!document.hidden) reconcileOwnedDeliveries(true);
     refreshInBackground();
-    if (document.hidden) stopChatPoll();
-    else if (chatViewOpen) scheduleChatPoll();
+    if (document.hidden) {
+      if (typeof captureTermScrollState === "function") captureTermScrollState(getActiveChatTab());
+      stopChatPoll();
+    } else if (chatViewOpen) {
+      if (typeof restoreActiveTerminalAfterResume === "function") restoreActiveTerminalAfterResume();
+      scheduleChatPoll();
+    }
   });
-  window.addEventListener("focus", () => reconcileOwnedDeliveries(true));
+  window.addEventListener("pageshow", () => {
+    if (chatViewOpen && typeof restoreActiveTerminalAfterResume === "function") {
+      restoreActiveTerminalAfterResume();
+    }
+  });
+  window.addEventListener("focus", () => {
+    reconcileOwnedDeliveries(true);
+    if (chatViewOpen && typeof restoreActiveTerminalAfterResume === "function") {
+      restoreActiveTerminalAfterResume();
+    }
+  });
   window.addEventListener("online", () => reconcileOwnedDeliveries(true));
   setInterval(refreshInBackground, LIST_REFRESH_MS);
 
@@ -13481,7 +13496,10 @@ try {
     renderTermStatusStrip(tab);
     if (sidebarOpen && chatViewOpen) renderSidebar();
     if (tab && chatViewOpen) {
-      requestAnimationFrame(() => fitActiveTerminal(false));
+      requestAnimationFrame(() => {
+        fitActiveTerminal(false);
+        restoreTermScrollState(tab);
+      });
     }
   }
 
@@ -13583,19 +13601,25 @@ try {
   }
 
   // Panel-level fullscreen works even in hosts that deny browser fullscreen.
+  let lastFocusedTermHeight = "";
   function resizeFocusedTerm() {
     const root = document.documentElement;
     if (!root.hasAttribute("data-term-focus")) return;
     const view = window.visualViewport;
-    root.style.setProperty("--term-height", (view?.height || innerHeight) + "px");
-    root.style.setProperty("--term-top", (view?.offsetTop || 0) + "px");
-    requestAnimationFrame(() => fitActiveTerminal(false));
+    const nextHeight = Math.round(view?.height || innerHeight) + "px";
+    const nextTop = Math.round(view?.offsetTop || 0) + "px";
+    const heightChanged = nextHeight !== lastFocusedTermHeight;
+    lastFocusedTermHeight = nextHeight;
+    root.style.setProperty("--term-height", nextHeight);
+    root.style.setProperty("--term-top", nextTop);
+    if (heightChanged) requestAnimationFrame(() => fitActiveTerminal(false));
   }
   function setTermFocus(active) {
     showDailyTermMenu(false);
     document.documentElement.toggleAttribute("data-term-focus", active);
     $("term-expand").textContent = active ? "退出全屏" : "全屏";
     $("term-expand").setAttribute("aria-pressed", String(active));
+    lastFocusedTermHeight = "";
     if (active) resizeFocusedTerm();
     else requestAnimationFrame(() => fitActiveTerminal(false));
   }
@@ -13611,14 +13635,79 @@ try {
     const tab = getActiveChatTab();
     const term = tab?.xterm;
     if (!term || !key) return;
-    if (key === "bottom") return term.scrollToBottom();
+    if (key === "bottom") {
+      tab.stickToBottom = true;
+      tab.savedScrollOffsetFromBottom = 0;
+      restoreTermScrollState(tab, true);
+      return;
+    }
     if (key === "keyboard") return term.focus();
     if (tab.state !== "running" || !Object.hasOwn(touchKeys, key)) return;
     const prefix = term.modes?.applicationCursorKeysMode ? "\x1bO" : "\x1b[";
     enqueueTermWrite(tab, ["esc", "tab"].includes(key) ? touchKeys[key] : prefix + touchKeys[key]);
   });
 
-  function mountTermJumpButton(pane, term) {
+  function captureTermScrollState(tab) {
+    if (!tab || !tab.xterm || tab.isRestoringScroll || document.hidden) return;
+    if (!tab.paneEl || !tab.paneEl.classList.contains("is-active") || tab.paneEl.clientHeight < 60) return;
+    const buf = tab.xterm.buffer?.active;
+    if (!buf) return;
+    const offset = Math.max(0, buf.baseY - buf.viewportY);
+    // Ignore spurious 0-scrollTop reset when mobile WebKit collapses viewport during backgrounding
+    const vpEl = tab.paneEl.querySelector(".xterm-viewport");
+    if (vpEl && vpEl.clientHeight < 40) return;
+    tab.savedScrollOffsetFromBottom = offset;
+    tab.stickToBottom = offset <= 1;
+  }
+
+  function restoreTermScrollState(tab, forceBottom = false) {
+    if (!tab || !tab.xterm) return;
+    const term = tab.xterm;
+    const buf = term.buffer?.active;
+    if (!buf) return;
+    tab.isRestoringScroll = true;
+    try {
+      if (forceBottom || tab.stickToBottom !== false) {
+        tab.stickToBottom = true;
+        tab.savedScrollOffsetFromBottom = 0;
+        term.scrollToBottom();
+        const vpEl = tab.paneEl?.querySelector(".xterm-viewport");
+        if (vpEl && vpEl.scrollHeight > vpEl.clientHeight) {
+          vpEl.scrollTop = vpEl.scrollHeight;
+        }
+      } else {
+        const targetLine = Math.max(0, buf.baseY - (tab.savedScrollOffsetFromBottom || 0));
+        term.scrollToLine(targetLine);
+      }
+      tab.syncJumpButton?.();
+    } finally {
+      requestAnimationFrame(() => {
+        tab.isRestoringScroll = false;
+        tab.syncJumpButton?.();
+      });
+    }
+  }
+
+  function restoreActiveTerminalAfterResume() {
+    const tab = getActiveChatTab();
+    if (!tab || !tab.xterm || !chatViewOpen || document.hidden) return;
+    restoreTermScrollState(tab);
+    requestAnimationFrame(() => {
+      if (!document.hidden && getActiveChatTab() === tab) {
+        fitActiveTerminal(false);
+        restoreTermScrollState(tab);
+      }
+    });
+    clearTimeout(tab.resumeRestoreTimer);
+    tab.resumeRestoreTimer = setTimeout(() => {
+      tab.resumeRestoreTimer = null;
+      if (!document.hidden && chatViewOpen && getActiveChatTab() === tab) {
+        restoreTermScrollState(tab);
+      }
+    }, 150);
+  }
+
+  function mountTermJumpButton(pane, term, tab) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "term-jump-bottom";
@@ -13629,6 +13718,7 @@ try {
       const hidden = buffer.viewportY >= buffer.baseY;
       if (button.hidden !== hidden) button.hidden = hidden;
     };
+    if (tab) tab.syncJumpButton = sync;
     // Scroll this tab locally. Do not send End or focus the PTY on touch devices.
     button.addEventListener("mousedown", ev => ev.preventDefault());
     button.addEventListener("contextmenu", ev => {
@@ -13636,11 +13726,20 @@ try {
       ev.stopPropagation();
     });
     button.addEventListener("click", () => {
-      term.scrollToBottom();
-      sync();
+      if (tab) {
+        tab.stickToBottom = true;
+        tab.savedScrollOffsetFromBottom = 0;
+        restoreTermScrollState(tab, true);
+      } else {
+        term.scrollToBottom();
+        sync();
+      }
     });
     pane.appendChild(button);
-    term.onScroll(sync);
+    term.onScroll(() => {
+      if (tab) captureTermScrollState(tab);
+      sync();
+    });
     term.onWriteParsed?.(sync);
     term.onResize(sync);
     term.buffer.onBufferChange(sync);
@@ -13673,7 +13772,7 @@ try {
     const fitAddon = typeof FitCtor === "function" ? new FitCtor() : null;
     if (fitAddon) term.loadAddon(fitAddon);
     term.open(pane);
-    mountTermJumpButton(pane, term);
+    mountTermJumpButton(pane, term, tab);
 
     // Smart clipboard: Ctrl+C copies when text is selected; otherwise sends real SIGINT (\x03).
     // Ctrl+Shift+C always copies; Ctrl+V / Ctrl+Shift+V lets native paste fire (works in sandboxed iframes)
@@ -13758,6 +13857,10 @@ try {
       clearTimeout(tab.pasteFallbackTimer);
       tab.pasteFallbackTimer = null;
     }
+    if (tab.resumeRestoreTimer) {
+      clearTimeout(tab.resumeRestoreTimer);
+      tab.resumeRestoreTimer = null;
+    }
     if (tab.xterm) {
       try { tab.xterm.dispose(); } catch {}
       tab.xterm = null;
@@ -13780,9 +13883,19 @@ try {
 
   function fitActiveTerminal(focus = false) {
     const tab = getActiveChatTab();
-    if (!tab || !tab.xterm || !chatViewOpen) return;
-    if (tab.fitAddon) {
-      try { tab.fitAddon.fit(); } catch {}
+    if (!tab || !tab.xterm || !chatViewOpen || document.hidden) return;
+    const vp = $("term-viewport");
+    if (!vp || vp.clientWidth < 80 || vp.clientHeight < 60) return;
+    const sizeKey = `${vp.clientWidth}x${vp.clientHeight}@${termFontSize}`;
+    const shouldFit = Boolean(tab.fitAddon) && tab.lastFitKey !== sizeKey;
+    const followBottom = tab.stickToBottom !== false;
+    if (shouldFit) {
+      tab.isRestoringScroll = true;
+      try {
+        tab.fitAddon.fit();
+        tab.lastFitKey = sizeKey;
+      } catch {}
+      restoreTermScrollState(tab, followBottom);
     }
     const cols = tab.xterm.cols || tab.cols || 110;
     const rows = tab.xterm.rows || tab.rows || 32;
@@ -13871,11 +13984,20 @@ try {
           wait_ms: 850,
         }, 15000);
         if (termReadTokens.get(tab.id) !== token) break;
+        const prevSeq = tab.after_seq || 0;
+        const wasInitialReplay = !tab.hasInitialReplay && prevSeq === 0;
         if (typeof res?.next_seq === "number") {
-          tab.after_seq = Math.max(tab.after_seq || 0, res.next_seq);
+          tab.after_seq = Math.max(prevSeq, res.next_seq);
         }
         if (res?.data_b64 && tab.xterm) {
-          tab.xterm.write(base64ToBytes(res.data_b64));
+          const followBottom = wasInitialReplay || tab.stickToBottom !== false;
+          tab.xterm.write(base64ToBytes(res.data_b64), () => {
+            if (wasInitialReplay) tab.hasInitialReplay = true;
+            if (followBottom) restoreTermScrollState(tab, true);
+            else tab.syncJumpButton?.();
+          });
+        } else if (wasInitialReplay) {
+          tab.hasInitialReplay = true;
         }
         const prevState = tab.state;
         if (res?.state) tab.state = res.state;
@@ -13937,7 +14059,14 @@ try {
       writeQueue: Promise.resolve(),
       lastNativePasteAt: 0,
       pasteFallbackTimer: null,
+      resumeRestoreTimer: null,
       pasteInFlight: false,
+      stickToBottom: true,
+      savedScrollOffsetFromBottom: 0,
+      isRestoringScroll: false,
+      lastFitKey: "",
+      hasInitialReplay: false,
+      syncJumpButton: null,
     };
   }
 
