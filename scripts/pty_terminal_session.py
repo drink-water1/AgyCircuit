@@ -1274,6 +1274,19 @@ class PtyTerminalSession:
                             cut += 1
                         if cut:
                             part = part[cut:]
+                    if not out and tail_truncated and part:
+                        # Avoid starting mid-ANSI escape sequence or mid-line after tail truncation:
+                        # align to the first clean sync-update, screen-clear, or newline boundary.
+                        head = part[:2048]
+                        aligned = -1
+                        for marker in (b"\x1b[?2026h", b"\x1b[2J", b"\x1b[H", b"\r\n", b"\n"):
+                            pos = head.find(marker)
+                            if pos != -1:
+                                aligned = pos + (len(marker) if marker in (b"\r\n", b"\n") else 0)
+                                break
+                        if aligned > 0:
+                            part = part[aligned:]
+                        part = b"\x1b[0m" + part
                     if out and len(out) + len(part) > MAX_READ_CHUNK_BYTES:
                         has_more = True
                         break

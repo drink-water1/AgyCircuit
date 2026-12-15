@@ -4765,6 +4765,7 @@ try {
 
   /* Touch controls stay inside the host viewport, including embedded iPad views. */
   #board-wrap [data-node-id] { -webkit-touch-callout:none; -webkit-user-select:none; }
+  #term-compose-bar { display:none; }
   #term-keys { display:none; }
   #chat-controls #term-expand { margin-inline-start:auto; }
   :root[data-term-focus] body > header,
@@ -4788,6 +4789,21 @@ try {
     .topbar-view-tab { padding-inline:6px; }
   }
   @media (pointer:coarse) and (hover:none), (max-width:680px) {
+    #term-compose-bar:not([hidden]) {
+      display:flex; flex:none; align-items:flex-end; gap:6px; padding:5px 8px;
+      background:var(--panel); border-top:1px solid var(--border);
+    }
+    #term-compose-input {
+      flex:1 1 auto; min-width:0; min-height:36px; max-height:96px;
+      padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px;
+      background:var(--bg); color:var(--text); font:inherit; font-size:15px; line-height:1.35;
+      resize:none; overflow-y:auto; -webkit-appearance:none;
+    }
+    #term-compose-input:focus { outline:none; border-color:var(--primary); }
+    #term-compose-send {
+      flex:0 0 auto; min-height:36px; padding:0 14px; font-size:13px; font-weight:600;
+      touch-action:manipulation;
+    }
     #term-keys:not([hidden]) { display:flex; flex:none; gap:5px; padding:5px 8px;
       padding-bottom:max(5px,env(safe-area-inset-bottom)); background:var(--panel);
       border-top:1px solid var(--border); overflow-x:auto; overscroll-behavior-x:contain; }
@@ -5087,6 +5103,10 @@ try {
                 </div>
               </div>
               <div class="term-viewport" id="term-viewport" aria-label="实时终端输出"></div>
+              <div id="term-compose-bar" hidden>
+                <textarea id="term-compose-input" rows="1" placeholder="输入内容发送给终端（原生输入法不重字、无延迟）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"></textarea>
+                <button class="btn btn-primary" id="term-compose-send" type="button">发送</button>
+              </div>
               <div id="term-keys" role="group" aria-label="触屏终端快捷键" hidden>
                 <button class="btn" type="button" data-key="keyboard">键盘</button>
                 <button class="btn" type="button" data-key="esc">Esc</button>
@@ -13904,6 +13924,8 @@ try {
     const tab = getActiveChatTab();
     const emptyEl = $("term-empty");
     if (emptyEl) emptyEl.hidden = Boolean(tab);
+    const composeBar = $("term-compose-bar");
+    if (composeBar) composeBar.hidden = !tab;
     $("term-keys").hidden = !tab;
     const closeBtn = $("btn-chat-close");
     if (closeBtn) closeBtn.disabled = !tab;
@@ -13930,31 +13952,67 @@ try {
   const MAX_TERM_WRITE_CHUNK_BYTES = 32768;
 
   function enqueueTermWrite(tab, str) {
-    if (!tab || !tab.term_id || tab.state !== "running" || !str) return;
-    const chunks = [];
-    if (termUtf8Encoder) {
-      const bytes = termUtf8Encoder.encode(str);
-      for (let i = 0; i < bytes.length; i += MAX_TERM_WRITE_CHUNK_BYTES) {
-        const b64 = bytesToBase64(bytes.subarray(i, i + MAX_TERM_WRITE_CHUNK_BYTES));
-        if (b64) chunks.push(b64);
+    if (!tab || !tab.term_id || tab.state !== "running") return;
+    if (str) tab.pendingInputStr = (tab.pendingInputStr || "") + str;
+    if (!tab.pendingInputStr || tab.writeInFlight) return;
+    tab.writeInFlight = true;
+    const drain = async () => {
+      try {
+        while (tab.pendingInputStr && tab.term_id && tab.state === "running") {
+          const batch = tab.pendingInputStr;
+          tab.pendingInputStr = "";
+          const chunks = [];
+          if (termUtf8Encoder) {
+            const bytes = termUtf8Encoder.encode(batch);
+            for (let i = 0; i < bytes.length; i += MAX_TERM_WRITE_CHUNK_BYTES) {
+              const b64 = bytesToBase64(bytes.subarray(i, i + MAX_TERM_WRITE_CHUNK_BYTES));
+              if (b64) chunks.push(b64);
+            }
+          } else {
+            const b64 = utf8ToBase64(batch);
+            if (b64) chunks.push(b64);
+          }
+          for (const b64 of chunks) {
+            if (!tab.term_id || tab.state !== "running") return;
+            try {
+              await callTool("agycircuit_manage", {
+                action: "term_write",
+                term_id: tab.term_id,
+                data_b64: b64,
+              }, 10000);
+            } catch {}
+          }
+        }
+      } finally {
+        tab.writeInFlight = false;
+        if (tab.pendingInputStr && tab.term_id && tab.state === "running") {
+          enqueueTermWrite(tab, "");
+        }
       }
-    } else {
-      const b64 = utf8ToBase64(str);
-      if (b64) chunks.push(b64);
+    };
+    tab.writeQueue = (tab.writeQueue || Promise.resolve()).then(drain);
+  }
+
+  function submitTermComposeInput() {
+    const input = $("term-compose-input");
+    const tab = getActiveChatTab();
+    if (!input || !tab || tab.state !== "running") return;
+    const raw = input.value;
+    if (!raw) {
+      enqueueTermWrite(tab, "\r");
+      return;
     }
-    if (!chunks.length) return;
-    tab.writeQueue = (tab.writeQueue || Promise.resolve()).then(async () => {
-      for (const b64 of chunks) {
-        if (!tab.term_id || tab.state !== "running") return;
-        try {
-          await callTool("agycircuit_manage", {
-            action: "term_write",
-            term_id: tab.term_id,
-            data_b64: b64,
-          }, 10000);
-        } catch {}
-      }
-    });
+    input.value = "";
+    input.style.height = "";
+    const term = tab.xterm;
+    const useBracketed = Boolean(term?.modes?.bracketedPasteMode) && raw.includes("\n");
+    const payload = raw.replace(/\r\n/g, "\n").replace(/\n/g, "\r");
+    enqueueTermWrite(tab, useBracketed ? `\x1b[200~${payload}\x1b[201~` : payload);
+    setTimeout(() => {
+      if (tab.term_id && tab.state === "running") enqueueTermWrite(tab, "\r");
+    }, 35);
+    tab.stickToBottom = true;
+    tab.savedScrollOffsetFromBottom = 0;
   }
 
   function pasteTextToTerminal(tab, term, text) {
@@ -14106,6 +14164,8 @@ try {
     }
     tab.pendingWriteChunks = [];
     tab.pendingWriteBytes = 0;
+    tab.pendingInputStr = "";
+    tab.writeInFlight = false;
     const key = termScrollStorageKey(tab.term_id);
     if (!key) return;
     const stick = tab.stickToBottom !== false;
@@ -14359,7 +14419,11 @@ try {
     pane.dataset.termTab = tab.id;
     viewport.appendChild(pane);
 
+    const initCols = Math.max(20, Math.min(400, Number(tab.cols) || 110));
+    const initRows = Math.max(5, Math.min(160, Number(tab.rows) || 32));
     const term = new TermCtor({
+      cols: initCols,
+      rows: initRows,
       fontFamily: '"Cascadia Mono", "JetBrains Mono", "Consolas", "Sarasa Mono SC", "Microsoft YaHei Mono", monospace',
       fontSize: termFontSize,
       lineHeight: 1.18,
@@ -14732,6 +14796,15 @@ try {
     });
 
     term.onData(data => {
+      // Guard against iOS/iPadOS Safari WebKit duplicate Chinese IME compositionend commits.
+      if (data && data.length >= 2 && /[^\x00-\x7f]/.test(data)) {
+        const now = Date.now();
+        if (data === tab.lastNonAsciiData && (now - (tab.lastNonAsciiAt || 0)) < 55) {
+          return;
+        }
+        tab.lastNonAsciiData = data;
+        tab.lastNonAsciiAt = now;
+      }
       enqueueTermWrite(tab, data);
     });
   }
@@ -14755,6 +14828,8 @@ try {
     }
     tab.pendingWriteChunks = [];
     tab.pendingWriteBytes = 0;
+    tab.pendingInputStr = "";
+    tab.writeInFlight = false;
     if (tab.jumpSyncRaf) {
       cancelAnimationFrame(tab.jumpSyncRaf);
       tab.jumpSyncRaf = 0;
@@ -14796,6 +14871,14 @@ try {
   function fitActiveTerminal(focus = false) {
     const tab = getActiveChatTab();
     if (!tab || !tab.xterm || !chatViewOpen || document.hidden) return;
+    if (tab.needsPostReplayFit && !tab.hasInitialReplay) {
+      // Wait until initial tail replay finishes at the recording cols/rows before reflowing
+      // to local viewport size, preventing Ink/TUI cursor-up wrap mismatches (ghost lines).
+      if (focus) {
+        try { tab.xterm.focus(); } catch {}
+      }
+      return;
+    }
     if (tab.isTouchDragging || tab.momentumRaf) {
       clearTimeout(tab.fitDeferTimer);
       tab.fitDeferTimer = setTimeout(() => {
@@ -15006,6 +15089,11 @@ try {
           if (isReplayChunk) {
             tab.xterm.write(bytes, () => {
               if (!tab.xterm) return;
+              if (!moreReplay && tab.needsPostReplayFit) {
+                tab.needsPostReplayFit = false;
+                tab.lastFitKey = "";
+                fitActiveTerminal(false);
+              }
               if (!isUserScrollIntent(tab)) {
                 if (!moreReplay) {
                   restoreTermScrollState(tab, tab.stickToBottom !== false);
@@ -15019,8 +15107,15 @@ try {
           } else {
             queueOrWriteLiveTermBytes(tab, bytes);
           }
-        } else if (isReplayChunk && !moreReplay && !isUserScrollIntent(tab)) {
-          restoreTermScrollState(tab, tab.stickToBottom !== false);
+        } else if (isReplayChunk && !moreReplay) {
+          if (tab.needsPostReplayFit) {
+            tab.needsPostReplayFit = false;
+            tab.lastFitKey = "";
+            fitActiveTerminal(false);
+          }
+          if (!isUserScrollIntent(tab)) {
+            restoreTermScrollState(tab, tab.stickToBottom !== false);
+          }
         }
         const prevState = tab.state;
         if (res?.state) tab.state = res.state;
@@ -15083,6 +15178,10 @@ try {
       paneEl: null,
       vpEl: null,
       writeQueue: Promise.resolve(),
+      pendingInputStr: "",
+      writeInFlight: false,
+      lastNonAsciiData: "",
+      lastNonAsciiAt: 0,
       lastNativePasteAt: 0,
       pasteFallbackTimer: null,
       resumeRestoreTimer: null,
@@ -15110,6 +15209,7 @@ try {
       lastFitKey: "",
       hasInitialReplay: false,
       replayingInitial: false,
+      needsPostReplayFit: Boolean(termId),
       syncJumpButton: null,
     };
   }
@@ -15686,7 +15786,21 @@ try {
     const tab = getActiveChatTab();
     if (tab?.xterm) {
       tab.xterm.clear();
+      if (tab.state === "running") enqueueTermWrite(tab, "\x0c");
       tab.xterm.focus();
+    }
+  });
+  $("term-compose-send")?.addEventListener("click", () => submitTermComposeInput());
+  $("term-compose-input")?.addEventListener("input", ev => {
+    const el = ev.currentTarget;
+    el.style.height = "auto";
+    el.style.height = Math.min(96, Math.max(36, el.scrollHeight)) + "px";
+  });
+  $("term-compose-input")?.addEventListener("keydown", ev => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      submitTermComposeInput();
     }
   });
   $("btn-chat-close")?.addEventListener("click", () => {
