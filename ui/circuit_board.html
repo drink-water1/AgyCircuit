@@ -4793,6 +4793,23 @@ try {
       display:flex; flex:none; align-items:flex-end; gap:6px; padding:5px 8px;
       background:var(--panel); border-top:1px solid var(--border);
     }
+    #term-compose-bar[data-collapsed="true"] {
+      padding:2px 8px; justify-content:center;
+    }
+    #term-compose-bar[data-collapsed="true"] #term-compose-input,
+    #term-compose-bar[data-collapsed="true"] #term-compose-send {
+      display:none;
+    }
+    #term-compose-toggle {
+      flex:0 0 auto; min-width:34px; min-height:36px; padding:0 8px;
+      display:inline-flex; align-items:center; justify-content:center; gap:4px;
+      font-size:13px; color:var(--muted); touch-action:manipulation;
+      -webkit-user-select:none; user-select:none;
+    }
+    #term-compose-bar[data-collapsed="true"] #term-compose-toggle {
+      flex:1 1 auto; min-height:24px; height:24px; border:none; background:transparent;
+      font-size:12px; color:var(--muted);
+    }
     #term-compose-input {
       flex:1 1 auto; min-width:0; min-height:36px; max-height:96px;
       padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px;
@@ -5103,7 +5120,8 @@ try {
                 </div>
               </div>
               <div class="term-viewport" id="term-viewport" aria-label="实时终端输出"></div>
-              <div id="term-compose-bar" hidden>
+              <div id="term-compose-bar" data-collapsed="false" hidden>
+                <button class="btn" id="term-compose-toggle" type="button" aria-expanded="true" aria-label="收纳输入框" title="收纳输入框">▾</button>
                 <textarea id="term-compose-input" rows="1" placeholder="输入内容发送给终端（原生输入法不重字、无延迟）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"></textarea>
                 <button class="btn btn-primary" id="term-compose-send" type="button">发送</button>
               </div>
@@ -15789,6 +15807,37 @@ try {
       if (tab.state === "running") enqueueTermWrite(tab, "\x0c");
       tab.xterm.focus();
     }
+  });
+  const TERM_COMPOSE_COLLAPSED_KEY = "agycircuit.term-compose-collapsed";
+  let termComposeCollapsed = false;
+  try { termComposeCollapsed = localStorage.getItem(TERM_COMPOSE_COLLAPSED_KEY) === "true"; } catch {}
+
+  function applyTermComposeCollapsed(collapsed, { focusInput = false, persist = true } = {}) {
+    termComposeCollapsed = Boolean(collapsed);
+    const bar = $("term-compose-bar");
+    const toggle = $("term-compose-toggle");
+    const input = $("term-compose-input");
+    if (bar) bar.dataset.collapsed = String(termComposeCollapsed);
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", String(!termComposeCollapsed));
+      toggle.setAttribute("aria-label", termComposeCollapsed ? "展开输入框" : "收纳输入框");
+      toggle.title = termComposeCollapsed ? "展开输入框" : "收纳输入框";
+      toggle.textContent = termComposeCollapsed ? "▴ 展开输入框" : "▾";
+    }
+    if (persist) {
+      try { localStorage.setItem(TERM_COMPOSE_COLLAPSED_KEY, String(termComposeCollapsed)); } catch {}
+    }
+    if (termComposeCollapsed) {
+      if (input && document.activeElement === input) input.blur();
+    } else if (focusInput && input) {
+      requestAnimationFrame(() => input.focus());
+    }
+    if (chatViewOpen) requestAnimationFrame(() => fitActiveTerminal(false));
+  }
+  applyTermComposeCollapsed(termComposeCollapsed, { persist: false });
+
+  $("term-compose-toggle")?.addEventListener("click", () => {
+    applyTermComposeCollapsed(!termComposeCollapsed, { focusInput: termComposeCollapsed });
   });
   $("term-compose-send")?.addEventListener("click", () => submitTermComposeInput());
   $("term-compose-input")?.addEventListener("input", ev => {
