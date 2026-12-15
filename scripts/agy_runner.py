@@ -31,6 +31,7 @@ _SCRIPTS_DIR = str(Path(__file__).resolve().parent)
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
 import platform_paths
+import gemini_session
 import redaction
 from backends import native as native_backend, windows as windows_backend, wsl as wsl_backend
 import codex_runner
@@ -2356,6 +2357,9 @@ def launch_interactive_takeover(slot: str, workdir: str, conversation_id: str = 
     presets = load_presets()
     cfg = presets.get("slots", {}).get(slot)
     backend = _resolve_slot_backend(slot, cfg)
+    extra_args = list(extra_args or [])
+    if not extra_args:
+        extra_args.extend(gemini_session.flags())
 
     if backend == "wsl":
         if not platform_paths.is_windows():
@@ -2481,7 +2485,10 @@ def run_node_headless(
         extra_args.extend(["--model", model])
     if agy_supports_effort_flag(model, effort) and effort:
         extra_args.extend(["--effort", effort])
-    if mode:
+    policy = gemini_session.flags(model, mode, read_only=sandbox)
+    if policy:
+        extra_args.extend(policy)
+    elif mode:
         extra_args.extend(["--mode", mode])
     if sandbox:
         extra_args.append("--sandbox")

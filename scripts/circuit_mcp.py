@@ -34,6 +34,7 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 from accounts import registry as account_registry  # noqa: E402
 import agy_runner  # noqa: E402
+import gemini_session  # noqa: E402
 import cli_chat_session  # noqa: E402
 import pty_terminal_session  # noqa: E402
 try:
@@ -5060,7 +5061,7 @@ def node_action(db: sqlite3.Connection, params: dict[str, Any]) -> dict[str, Any
             slot=slot_val,
             workdir=c["workdir"],
             conversation_id=conversation_id,
-            extra_args=[],
+            extra_args=["--mode", "plan"] if n["mode"] == "plan" else [],
         )
         log_event(db, circuit_id, node_id, "takeover", f"已在官方交互终端接管节点【{n['label']}】（槽位 {slot_val}）")
         return {"ok": True, "action": action, "launched": launched, "snapshot": get_circuit_snapshot(db, circuit_id)}
@@ -6911,6 +6912,8 @@ def board_html() -> str:
         if path.is_file():
             icons[name] = "data:image/png;base64," + base64.b64encode(path.read_bytes()).decode("ascii")
     html = UI_FILE.read_text(encoding="utf-8")
+    if gemini_session.enabled():
+        html = html.replace("/*GEMINI_AUTO_PROCEED*/false", "true", 1)
     marker = '<script id="provider-icons" type="application/json">'
     html = html.replace(marker + "{}</script>", marker + json.dumps(icons) + "</script>", 1)
     vendor = UI_FILE.parent / "vendor"

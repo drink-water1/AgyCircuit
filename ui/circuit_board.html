@@ -13577,6 +13577,7 @@ try {
     const savedFs = Number(localStorage.getItem(TERM_FONT_KEY));
     if (Number.isFinite(savedFs) && savedFs >= 10 && savedFs <= 22) termFontSize = Math.round(savedFs);
   } catch {}
+  const geminiAutoProceed = /*GEMINI_AUTO_PROCEED*/false;
   let termAutoApprove = false;
   try {
     const savedAa = localStorage.getItem(TERM_AUTO_APPROVE_KEY);
@@ -13793,8 +13794,12 @@ try {
   function syncTermAutoApproveBtn() {
     const btn = $("btn-chat-auto-approve");
     if (!btn) return;
-    btn.dataset.on = String(Boolean(termAutoApprove));
-    btn.setAttribute("aria-pressed", String(Boolean(termAutoApprove)));
+    const preset = geminiAutoProceed && canInlineChatSlot($("chat-slot").value || preferredTermSlot());
+    btn.disabled = preset;
+    btn.title = preset ? "本机规则：新建和续接 AGY 自动接受编辑、产物和工具调用，登录除外" : "仅对随后新建且受支持的终端生效";
+    btn.textContent = preset ? "自动继续" : "⚡ 免审批";
+    btn.dataset.on = String(preset || termAutoApprove);
+    btn.setAttribute("aria-pressed", String(preset || termAutoApprove));
   }
 
   function updateChatBadge() {
@@ -15599,6 +15604,7 @@ try {
     setChatView(!chatViewOpen);
   });
   $("chat-slot")?.addEventListener("change", () => {
+    syncTermAutoApproveBtn();
     try { localStorage.setItem(TERM_SLOT_KEY, $("chat-slot").value); } catch {}
     const loginBtn = $("btn-chat-login");
     if (loginBtn) {

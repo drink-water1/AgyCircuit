@@ -53,3 +53,7 @@ description: 为 AGY 编排准备看板布局与节点提示，把已授权的�
 - 用 `agycircuit_list_slots` 查看可用槽位和负载，需要额度信息时请求 `quota=true`。模型 ID 已指定档位（例如 `*-high`）时，省略额外档位。验收通过且达到交付条件时结束流程。
 - 用户要求创建独立 AGY CLI 实例时，在账号管理中先检查环境。Windows 使用 WSL。使用当前工具目录提供的账号管理接口，显示名与内部槽位 ID 分开。由用户在官方 CLI 登录，明确选用后才能派给它任务。删除前必须单独确认目标实例和数据范围。
 - 用 `agycircuit_status` 的 `blocked_reason` 定位卡点。用户要续接时，调用 `agycircuit_node_action(action="takeover_terminal")` 打开该节点的官方终端并保留原会话。查找历史会话用 `agycircuit_manage(action="search_sessions")`，归档报告可用 `export_report`。
+
+## Gemini 会话设置
+
+用户在本机启用 `geminiAutoProceed` 后，AgyCircuit 对 Gemini 执行节点、AGY 内嵌对话、终端和外部 CLI 启动及续接使用会话级 `agentMode=accept-edits`、`artifactReviewPolicy=always-proceed` 和 `toolPermission=always-proceed`。命令、联网和 MCP 工具可自动执行。显式 plan、只读任务、登录、Codex 和 DSH 不应用这组设置。保留任务授权范围和 CLI 的 ask/deny 规则。

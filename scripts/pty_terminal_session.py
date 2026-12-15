@@ -19,6 +19,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 import platform_paths
+import gemini_session
 import redaction
 from backends import native as native_backend
 import codex_runner
@@ -286,7 +287,10 @@ def _build_native_command(
         cmd = [exe]
         if conversation_id:
             cmd.extend(["--conversation", conversation_id])
-        if skip_permissions:
+        policy = gemini_session.flags(model)
+        if policy:
+            cmd.extend(policy)
+        elif skip_permissions:
             cmd.append("--dangerously-skip-permissions")
         if model:
             cmd.extend(["--model", model])
@@ -342,7 +346,10 @@ def _build_wsl_command(
         agy_cmd = [profiles.SHARED_AGY]
         if conversation_id:
             agy_cmd.extend(["--conversation", conversation_id])
-        if skip_permissions:
+        policy = gemini_session.flags(model)
+        if policy:
+            agy_cmd.extend(policy)
+        elif skip_permissions:
             agy_cmd.append("--dangerously-skip-permissions")
         if model:
             agy_cmd.extend(["--model", model])

@@ -19,6 +19,7 @@ from pathlib import Path, PureWindowsPath
 from uuid import uuid4
 
 import platform_paths
+import gemini_session
 from backends import native as native_backend, windows as windows_backend
 import wsl_agy_profiles as profiles
 import project_bridge
@@ -49,7 +50,7 @@ def windows_to_wsl_path(workdir: str) -> str:
     raise ValueError("WSL 工作目录需要绝对路径")
 
 
-def _launch(slot, workdir, exe, *, skip_permissions=False):
+def _launch(slot, workdir, exe, *, skip_permissions=False, policy=()):
     if slot == "agy1":
         binary = (exe or "").strip() or native_backend.find_exe("agy1") or "agy"
         cmd = native_backend.acp_command(binary, skip_permissions=skip_permissions)
@@ -68,6 +69,10 @@ def _launch(slot, workdir, exe, *, skip_permissions=False):
         else:
             extra = ["--dangerously-skip-permissions"] if skip_permissions else []
             cmd = profiles.command(slot, cwd, [profiles.SHARED_AGY, "acp", "--stdio", *extra])
+    if policy:
+        # Global CLI flags must precede the acp subcommand, including under wsl.exe.
+        pos = len(cmd) - 1 - cmd[::-1].index("acp")
+        cmd[pos:pos] = policy
     popen_kw: dict = {
         "cwd": workdir,
         "stdin": subprocess.PIPE,
@@ -511,7 +516,11 @@ class ChatSessionManager:
 
     def _connect(self, chat, *, replay_history=False):
         if self.launch is _launch:
-            proc = _launch(chat.slot, chat.workdir, chat.exe, skip_permissions=chat.auto_approve)
+            policy = gemini_session.flags(chat.model, chat.mode)
+            if policy:
+                chat.mode = "accept-edits"
+            proc = _launch(chat.slot, chat.workdir, chat.exe,
+                           skip_permissions=chat.auto_approve and not policy, policy=policy)
         else:
             proc = self.launch(chat.slot, chat.workdir, chat.exe)
         wire = _Wire(proc, lambda w, msg: self._frame(chat, w, msg),

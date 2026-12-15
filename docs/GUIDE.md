@@ -118,3 +118,9 @@ cd AgyCircuit
 新版优先使用 `plugin_data\agycircuit`。若该目录尚无数据库、账号表、WSL 配置或项目上下文，且旧目录 `plugin_data\agy-c4-test` 有这些数据，会继续在旧目录内读写。请保留该目录。两边都有数据时不会自动合并。更早的 `plugin_data\agy-circuit` 独立保留。
 
 旧流程中已下线的执行环境需要重新选择账号。插件不会启动或删除旧容器。需要回退时先退出宿主、停用新插件，再恢复备份并重新启用原插件和对应的 MCP 配置。
+
+## Gemini 自动继续（可选）
+
+默认关闭。在 Windows 用户目录下的 `.gemini/config/agycircuit-session.json` 设置 `{"geminiAutoProceed":true}`，重新打开看板并启动新的 CLI 进程。将值改为 `false` 可关闭。已启动的进程保留启动时的设置。
+
+启用后，Gemini 执行节点和 AGY 新建或续接的内嵌、外部会话自动接受工作区编辑，产物、命令、联网和 MCP 工具可自动继续。只在可信项目中使用。未指定模型的 AGY 入口也使用这组设置，进程启动后切换模型不会重置权限。登录、显式 plan、只读任务及其他执行器不应用此规则。CLI 显式 ask/deny 限制仍有效，插件不改写全局 settings.json。
