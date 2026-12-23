@@ -1064,6 +1064,64 @@ class _PosixPtyProcess:
                 pass
 
 
+_DEC_MODE_RE = re.compile(rb"\x1b\[\?([0-9;]+)([hl])")
+_TRACKED_DEC_MODES = frozenset({1, 25, 47, 1000, 1002, 1003, 1006, 1047, 1049, 2004})
+
+
+def _update_dec_modes(modes: dict[int, bool], data: bytes) -> None:
+    if b"\x1b[?" not in data:
+        return
+    for match in _DEC_MODE_RE.finditer(data):
+        enabled = match.group(2) == b"h"
+        for raw_num in match.group(1).split(b";"):
+            if raw_num.isdigit():
+                num = int(raw_num)
+                if num in _TRACKED_DEC_MODES:
+                    modes[num] = enabled
+
+
+def _encode_dec_modes(modes: dict[int, bool]) -> bytes:
+    parts: list[bytes] = []
+    # Emit alt-screen before cursor/mouse/paste modes so TUI state matches the tail.
+    for num in (1049, 1047, 47, 1, 25, 1000, 1002, 1003, 1006, 2004):
+        state = modes.get(num)
+        if state is None:
+            continue
+        if num == 25 and not state:
+            parts.append(b"\x1b[?25l")
+        elif num != 25 and state:
+            parts.append(f"\x1b[?{num}h".encode("ascii"))
+    return b"".join(parts)
+
+
+def _align_tail_start(part: bytes) -> tuple[bytes, bytes]:
+    """Trim leading partial ANSI/OSC/line fragment; return (skipped_prefix, aligned_tail)."""
+    if not part:
+        return b"", b""
+    head = part[:16384]
+    # Prefer clean full-frame or synchronized-update markers over plain line breaks.
+    for marker in (b"\x1b[?2026h", b"\x1b[2J", b"\x1b[H"):
+        pos = head.find(marker)
+        if pos != -1:
+            return part[:pos], part[pos:]
+    # Skip past any dangling string terminator (BEL or ST) before choosing a newline.
+    scan_from = 0
+    for term_bytes, start_bytes in ((b"\x07", b"\x1b]"), (b"\x1b\\", b"\x1bP")):
+        tpos = head.find(term_bytes)
+        if tpos != -1:
+            spos = head.find(start_bytes)
+            if spos == -1 or tpos < spos:
+                scan_from = max(scan_from, tpos + len(term_bytes))
+    for marker in (b"\r\n", b"\n"):
+        pos = head.find(marker, scan_from)
+        if pos != -1:
+            cut = pos + len(marker)
+            return part[:cut], part[cut:]
+    if scan_from > 0:
+        return part[:scan_from], part[scan_from:]
+    return b"", part
+
+
 class PtyTerminalSession:
     """Single live PTY session with ring-buffered output chunks and long-poll notifications."""
 
@@ -1098,7 +1156,9 @@ class PtyTerminalSession:
         self.pid = 0
 
         self._cond = threading.Condition()
-        self._chunks: deque[tuple[int, bytes]] = deque()
+        self._resize_lock = threading.Lock()
+        self._chunks: deque[tuple[int, bytes, int, int]] = deque()
+        self._evicted_dec_modes: dict[int, bool] = {}
         self._buffered_bytes = 0
         self._last_seq = 0
         self._first_seq = 1
@@ -1161,10 +1221,11 @@ class PtyTerminalSession:
             return
         with self._cond:
             self._last_seq += 1
-            self._chunks.append((self._last_seq, data))
+            self._chunks.append((self._last_seq, data, self.cols, self.rows))
             self._buffered_bytes += len(data)
             while self._buffered_bytes > MAX_BUFFER_BYTES and len(self._chunks) > 1:
-                _, evicted = self._chunks.popleft()
+                _, evicted, _, _ = self._chunks.popleft()
+                _update_dec_modes(self._evicted_dec_modes, evicted)
                 self._buffered_bytes -= len(evicted)
             if self._chunks:
                 self._first_seq = self._chunks[0][0]
@@ -1237,13 +1298,21 @@ class PtyTerminalSession:
 
             # Brief frame-coalescing window so rapid TUI redraw bursts land together smoothly.
             if self._last_seq > after_seq and self.state == "running" and not self._closed and wait_sec > 0:
-                pending = sum(len(b) for seq, b in self._chunks if seq > after_seq)
+                pending = sum(len(b) for seq, b, _, _ in self._chunks if seq > after_seq)
                 if pending < COALESCE_BYTES_TARGET:
                     self._cond.wait(timeout=COALESCE_WINDOW_SEC)
 
             dropped = bool(self._chunks and after_seq > 0 and after_seq + 1 < self._first_seq)
             tail_truncated = False
             out = bytearray()
+            # Byte offsets refer to the returned payload, including any tail alignment.
+            sizes: list[tuple[int, int, int]] = []
+
+            def append_output(data: bytes, cols: int, rows: int) -> None:
+                if data and (not sizes or sizes[-1][1:] != (cols, rows)):
+                    sizes.append((len(out), cols, rows))
+                out.extend(data)
+
             next_seq = after_seq
             has_more = False
 
@@ -1263,43 +1332,46 @@ class PtyTerminalSession:
                         break
                 if start_idx > 0:
                     tail_truncated = True
-                for seq, chunk in chunks_list[start_idx:]:
+                for seq, chunk, cols, rows in chunks_list[start_idx:]:
                     part = chunk
+                    full_prefix_skipped = b""
                     if not out and len(part) > tail_limit:
                         tail_truncated = True
-                        part = part[-tail_limit:]
+                        split_at = len(part) - tail_limit
+                        full_prefix_skipped = part[:split_at]
+                        part = part[split_at:]
                         # Skip leading UTF-8 continuation bytes if sliced inside a multi-byte char.
                         cut = 0
                         while cut < len(part) and (part[cut] & 0xC0) == 0x80:
                             cut += 1
                         if cut:
+                            full_prefix_skipped += part[:cut]
                             part = part[cut:]
                     if not out and tail_truncated and part:
-                        # Avoid starting mid-ANSI escape sequence or mid-line after tail truncation:
-                        # align to the first clean sync-update, screen-clear, or newline boundary.
-                        head = part[:2048]
-                        aligned = -1
-                        for marker in (b"\x1b[?2026h", b"\x1b[2J", b"\x1b[H", b"\r\n", b"\n"):
-                            pos = head.find(marker)
-                            if pos != -1:
-                                aligned = pos + (len(marker) if marker in (b"\r\n", b"\n") else 0)
-                                break
-                        if aligned > 0:
-                            part = part[aligned:]
-                        part = b"\x1b[0m" + part
+                        # Compute active DEC private modes before the aligned tail and strip
+                        # any partial escape/line fragment so replay never leaks or swallows text.
+                        modes = dict(self._evicted_dec_modes)
+                        for _, prev_chunk, _, _ in chunks_list[:start_idx]:
+                            _update_dec_modes(modes, prev_chunk)
+                        if full_prefix_skipped:
+                            _update_dec_modes(modes, full_prefix_skipped)
+                        skipped, aligned_part = _align_tail_start(part)
+                        if skipped:
+                            _update_dec_modes(modes, skipped)
+                        part = _encode_dec_modes(modes) + b"\x1b\\\x1b[0m" + aligned_part
                     if out and len(out) + len(part) > MAX_READ_CHUNK_BYTES:
                         has_more = True
                         break
-                    out.extend(part)
+                    append_output(part, cols, rows)
                     next_seq = seq
             else:
-                for seq, chunk in self._chunks:
+                for seq, chunk, cols, rows in self._chunks:
                     if seq <= after_seq:
                         continue
                     if out and len(out) + len(chunk) > MAX_READ_CHUNK_BYTES:
                         has_more = True
                         break
-                    out.extend(chunk)
+                    append_output(chunk, cols, rows)
                     next_seq = seq
 
             snap = {
@@ -1315,6 +1387,7 @@ class PtyTerminalSession:
                 "conversation_id": self.conversation_id,
                 "title": self.title,
                 "data_b64": base64.b64encode(bytes(out)).decode("ascii") if out else "",
+                "output_sizes": sizes,
                 "next_seq": next_seq,
                 "last_seq": self._last_seq,
                 "dropped": dropped,
@@ -1333,11 +1406,16 @@ class PtyTerminalSession:
     def resize(self, cols: int, rows: int) -> dict[str, Any]:
         cols = max(20, min(400, int(cols)))
         rows = max(5, min(160, int(rows)))
-        with self._cond:
-            self.cols = cols
-            self.rows = rows
-        if not self._closed and self.state == "running":
-            self._backend.resize(cols, rows)
+        # Keep backend I/O outside self._cond so read() / _append_bytes() never stall on pipe writes.
+        with self._resize_lock:
+            with self._cond:
+                if (cols, rows) == (self.cols, self.rows):
+                    return self.summary()
+                active = not self._closed and self.state == "running"
+                backend = self._backend
+                self.cols, self.rows = cols, rows
+            if active and backend is not None:
+                backend.resize(cols, rows)
         return self.summary()
 
     def close(self) -> dict[str, Any]:
