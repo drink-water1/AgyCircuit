@@ -4194,7 +4194,7 @@ try {
   .term-pane.is-active { display: block; }
   .term-pane .xterm { height: 100%; width: 100%; }
   .term-pane .xterm-viewport { overflow-y: auto !important; overscroll-behavior: contain; }
-  .term-pane .xterm-screen { touch-action: none; }
+  .term-pane .xterm-screen { touch-action: pan-x; }
   .term-replay-notice {
     display: flex;
     align-items: center;
@@ -4800,7 +4800,6 @@ try {
 
   /* Touch controls stay inside the host viewport, including embedded iPad views. */
   #board-wrap [data-node-id] { -webkit-touch-callout:none; -webkit-user-select:none; }
-  #term-compose-bar { display:none; }
   #term-keys { display:none; }
   #chat-controls #term-expand { margin-inline-start:auto; }
   :root[data-term-focus] body > header,
@@ -4824,38 +4823,6 @@ try {
     .topbar-view-tab { padding-inline:6px; }
   }
   @media (pointer:coarse) and (hover:none), (max-width:680px) {
-    #term-compose-bar:not([hidden]) {
-      display:flex; flex:none; align-items:flex-end; gap:6px; padding:5px 8px;
-      background:var(--panel); border-top:1px solid var(--border);
-    }
-    #term-compose-bar[data-collapsed="true"] {
-      padding:2px 8px; justify-content:center;
-    }
-    #term-compose-bar[data-collapsed="true"] #term-compose-input,
-    #term-compose-bar[data-collapsed="true"] #term-compose-send {
-      display:none;
-    }
-    #term-compose-toggle {
-      flex:0 0 auto; min-width:34px; min-height:36px; padding:0 8px;
-      display:inline-flex; align-items:center; justify-content:center; gap:4px;
-      font-size:13px; color:var(--muted); touch-action:manipulation;
-      -webkit-user-select:none; user-select:none;
-    }
-    #term-compose-bar[data-collapsed="true"] #term-compose-toggle {
-      flex:1 1 auto; min-height:24px; height:24px; border:none; background:transparent;
-      font-size:12px; color:var(--muted);
-    }
-    #term-compose-input {
-      flex:1 1 auto; min-width:0; min-height:36px; max-height:96px;
-      padding:7px 10px; border:1px solid var(--border-strong); border-radius:8px;
-      background:var(--bg); color:var(--text); font:inherit; font-size:15px; line-height:1.35;
-      resize:none; overflow-y:auto; -webkit-appearance:none;
-    }
-    #term-compose-input:focus { outline:none; border-color:var(--primary); }
-    #term-compose-send {
-      flex:0 0 auto; min-height:36px; padding:0 14px; font-size:13px; font-weight:600;
-      touch-action:manipulation;
-    }
     #term-keys:not([hidden]) { display:flex; flex:none; gap:5px; padding:5px 8px;
       padding-bottom:max(5px,env(safe-area-inset-bottom)); background:var(--panel);
       border-top:1px solid var(--border); overflow-x:auto; overscroll-behavior-x:contain; }
@@ -5162,11 +5129,6 @@ try {
                 </div>
               </div>
               <div class="term-viewport" id="term-viewport" aria-label="实时终端输出"></div>
-              <div id="term-compose-bar" data-collapsed="false" hidden>
-                <button class="btn" id="term-compose-toggle" type="button" aria-expanded="true" aria-label="收纳输入框" title="收纳输入框">▾</button>
-                <textarea id="term-compose-input" rows="1" placeholder="输入内容发送给终端（原生输入法不重字、无延迟）" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="send"></textarea>
-                <button class="btn btn-primary" id="term-compose-send" type="button">发送</button>
-              </div>
               <div id="term-keys" role="group" aria-label="触屏终端快捷键" hidden>
                 <button class="btn" type="button" data-key="keyboard">键盘</button>
                 <button class="btn" type="button" data-key="esc">Esc</button>
@@ -14010,8 +13972,6 @@ try {
     const tab = getActiveChatTab();
     const emptyEl = $("term-empty");
     if (emptyEl) emptyEl.hidden = Boolean(tab);
-    const composeBar = $("term-compose-bar");
-    if (composeBar) composeBar.hidden = !tab;
     $("term-keys").hidden = !tab;
     const closeBtn = $("btn-chat-close");
     if (closeBtn) closeBtn.disabled = !tab;
@@ -14084,32 +14044,6 @@ try {
       }
     };
     tab.writeQueue = (tab.writeQueue || Promise.resolve()).then(drain);
-  }
-
-  function submitTermComposeInput() {
-    const input = $("term-compose-input");
-    const tab = getActiveChatTab();
-    if (!input || !tab || tab.state !== "running") return;
-    const raw = input.value;
-    if (!raw) {
-      enqueueTermWrite(tab, "\r");
-      return;
-    }
-    input.value = "";
-    input.style.height = "";
-    const term = tab.xterm;
-    const useBracketed = Boolean(term?.modes?.bracketedPasteMode) && raw.includes("\n");
-    const payload = raw.replace(/\r\n/g, "\n").replace(/\n/g, "\r");
-    const tid = tab.term_id;
-    if (tab.remoteSizeActive && tab.state === "running") {
-      fitActiveTerminal(false, { pushResize: true });
-    }
-    enqueueTermWrite(tab, useBracketed ? `\x1b[200~${payload}\x1b[201~` : payload);
-    setTimeout(() => {
-      if (tab.term_id === tid && tab.state === "running") enqueueTermWrite(tab, "\r");
-    }, 35);
-    tab.stickToBottom = true;
-    tab.savedScrollOffsetFromBottom = 0;
   }
 
   function pasteTextToTerminal(tab, term, text) {
@@ -14379,23 +14313,12 @@ try {
     schedulePersistTermScrollState(tab);
   }
 
-  function resetTouchTransform(tab) {
-    if (!tab) return;
-    const rowsEl = tab.rowsEl && tab.rowsEl.isConnected
-      ? tab.rowsEl
-      : (tab.rowsEl = tab.paneEl?.querySelector(".xterm-rows") || null);
-    if (!rowsEl) return;
-    if (rowsEl.style.transform) rowsEl.style.transform = "";
-    if (rowsEl.style.willChange) rowsEl.style.willChange = "";
-  }
-
   function restoreTermScrollState(tab, forceBottom = false) {
     if (!tab || !tab.xterm) return;
     const term = tab.xterm;
     const buf = term.buffer?.active;
     if (!buf) return;
     stopTermMomentum(tab);
-    resetTouchTransform(tab);
     if (tab.postRestoreRaf) {
       cancelAnimationFrame(tab.postRestoreRaf);
       tab.postRestoreRaf = 0;
@@ -14557,18 +14480,18 @@ try {
     tab.xterm = term;
     tab.fitAddon = fitAddon;
     tab.vpEl = pane.querySelector(".xterm-viewport");
-    tab.rowsEl = pane.querySelector(".xterm-rows");
     mountTermJumpButton(pane, term, tab);
 
-    // Frame-coalesced, zero-reflow GPU sub-pixel touch drag + smooth touch-momentum scrolling
-    // (direct term.scrollLines on row crossing + translate3d sub-pixel offset between rows,
+    // Frame-coalesced, zero-reflow row-based touch drag + smooth touch-momentum scrolling
+    // (direct term.scrollLines against live buf.baseY with pixel carry accumulation — no CSS
+    //  transform on .xterm-rows so DomRenderer never phase-bounces or detaches layers;
     //  1:1 deadzone transition, sliding-window flick velocity, single-owner gesture lock).
     let touchStartX = 0;
     let touchStartY = 0;
     let touchLastY = 0;
     let touchLastT = 0;
     let touchMode = "idle"; // "idle" | "pending" | "vertical" | "passthrough"
-    let touchVirtualPx = 0;
+    let touchCarryPx = 0;
     let touchPendingPx = 0;
     let touchSamples = [];
 
@@ -14580,51 +14503,32 @@ try {
       touchPendingPx = 0;
     };
 
-    const applySubpixelTransform = fracPx => {
-      const rowsEl = tab.rowsEl && tab.rowsEl.isConnected
-        ? tab.rowsEl
-        : (tab.rowsEl = tab.paneEl?.querySelector(".xterm-rows") || null);
-      if (!rowsEl) return;
-      const offset = fracPx > 0.25 ? Math.round(fracPx * 100) / 100 : 0;
-      if (offset > 0) {
-        if (rowsEl.style.willChange !== "transform") rowsEl.style.willChange = "transform";
-        rowsEl.style.transform = `translate3d(0,${-offset}px,0)`;
-      } else {
-        if (rowsEl.style.transform) rowsEl.style.transform = "";
-        if (rowsEl.style.willChange) rowsEl.style.willChange = "";
-      }
-    };
-
-    const snapToNearestRow = () => {
-      const buf = tab.xterm?.buffer?.active;
-      if (buf && buf.baseY > 0) {
-        const rowH = getTermRowHeight(tab.xterm);
-        const targetRow = Math.max(0, Math.min(buf.baseY, Math.round(touchVirtualPx / rowH)));
-        const delta = targetRow - buf.viewportY;
-        if (delta !== 0) tab.xterm.scrollLines(delta);
-        touchVirtualPx = targetRow * rowH;
-      }
-      resetTouchTransform(tab);
-    };
-
-    const scrollToVirtualPx = nextPx => {
+    const scrollByPixelDelta = deltaPx => {
       const buf = tab.xterm?.buffer?.active;
       if (!buf || buf.baseY <= 0) {
-        resetTouchTransform(tab);
+        touchCarryPx = 0;
+        return false;
+      }
+      if (!deltaPx) return true;
+      if ((deltaPx < 0 && buf.viewportY <= 0) || (deltaPx > 0 && buf.viewportY >= buf.baseY)) {
+        touchCarryPx = 0;
         return false;
       }
       const rowH = getTermRowHeight(tab.xterm);
-      const maxPx = buf.baseY * rowH;
-      const clampedPx = Math.max(0, Math.min(maxPx, nextPx));
-      touchVirtualPx = clampedPx;
-      const targetRow = Math.floor(clampedPx / rowH);
-      const fracPx = clampedPx >= maxPx ? 0 : (clampedPx - targetRow * rowH);
+      touchCarryPx += deltaPx;
+      const deltaRows = Math.trunc(touchCarryPx / rowH);
+      if (deltaRows === 0) return true;
+      touchCarryPx -= deltaRows * rowH;
+      const targetRow = Math.max(0, Math.min(buf.baseY, buf.viewportY + deltaRows));
       const actualDelta = targetRow - buf.viewportY;
       if (actualDelta !== 0) {
         tab.xterm.scrollLines(actualDelta);
       }
-      applySubpixelTransform(fracPx);
-      return clampedPx === nextPx;
+      if (actualDelta !== deltaRows) {
+        touchCarryPx = 0;
+        return false;
+      }
+      return true;
     };
 
     const recordTouchSample = (y, t) => {
@@ -14661,7 +14565,7 @@ try {
       }
       const delta = touchPendingPx;
       touchPendingPx = 0;
-      scrollToVirtualPx(touchVirtualPx + delta);
+      scrollByPixelDelta(delta);
     };
 
     const startTouchMomentum = initialVy => {
@@ -14671,7 +14575,7 @@ try {
       let prevTs = performance.now();
       const finishMomentum = () => {
         tab.momentumRaf = 0;
-        snapToNearestRow();
+        touchCarryPx = 0;
         flushPendingTermWrites(tab);
         captureTermScrollState(tab);
         persistTermScrollState(tab);
@@ -14695,7 +14599,7 @@ try {
         }
         markUserScroll(tab);
         if (vel < 0) tab.stickToBottom = false;
-        const inBounds = scrollToVirtualPx(touchVirtualPx + vel * dt);
+        const inBounds = scrollByPixelDelta(vel * dt);
         if (!inBounds) {
           finishMomentum();
           return;
@@ -14707,9 +14611,9 @@ try {
 
     pane.addEventListener("touchstart", ev => {
       stopTermMomentum(tab);
-      resetTouchTransform(tab);
       cancelTouchFlush();
       cancelPendingTermScrollRestore(tab);
+      touchCarryPx = 0;
       touchSamples = [];
       if (ev.touches.length === 1) {
         const t = ev.touches[0];
@@ -14720,8 +14624,6 @@ try {
         touchLastT = now;
         recordTouchSample(t.clientY, now);
         const buf = term.buffer?.active;
-        const rowH = getTermRowHeight(term);
-        touchVirtualPx = buf ? (buf.viewportY * rowH) : 0;
         const mouseMode = term.modes?.mouseTrackingMode;
         const mouseActive = Boolean(mouseMode && mouseMode !== "none");
         const canCustomScroll = !mouseActive && Boolean(buf && buf.baseY > 0);
@@ -14737,9 +14639,9 @@ try {
       if (ev.touches.length !== 1) {
         tab.isTouchDragging = false;
         touchMode = "passthrough";
+        touchCarryPx = 0;
         touchSamples = [];
         cancelTouchFlush();
-        resetTouchTransform(tab);
         return;
       }
       const t = ev.touches[0];
@@ -14767,8 +14669,7 @@ try {
         const buf = term.buffer?.active;
         if (totalY >= totalX * 0.65 && buf && buf.baseY > 0) {
           touchMode = "vertical";
-          const rowH = getTermRowHeight(term);
-          touchVirtualPx = buf.viewportY * rowH;
+          touchCarryPx = 0;
           // Preserve full drag distance since touchstart so locking vertical never lurches/drops 8px.
           touchPendingPx = touchStartY - t.clientY;
           if (ev.cancelable) ev.preventDefault();
@@ -14829,8 +14730,7 @@ try {
           return;
         }
       }
-      if (mode === "vertical") snapToNearestRow();
-      else resetTouchTransform(tab);
+      touchCarryPx = 0;
       flushPendingTermWrites(tab);
       if (mode === "vertical" || mode === "passthrough") {
         captureTermScrollState(tab);
@@ -15025,7 +14925,6 @@ try {
     }
     tab.fitAddon = null;
     tab.vpEl = null;
-    tab.rowsEl = null;
     if (tab.paneEl) {
       try { tab.paneEl.remove(); } catch {}
       tab.paneEl = null;
@@ -15066,7 +14965,6 @@ try {
     const shouldFit = Boolean(tab.fitAddon) && tab.lastFitKey !== sizeKey;
     const followBottom = tab.stickToBottom !== false;
     if (shouldFit) {
-      resetTouchTransform(tab);
       tab.isRestoringScroll = true;
       tab.ignoreNonUserScrollUntil = Date.now() + 260;
       try {
@@ -15256,7 +15154,6 @@ try {
     if (!tab || !tab.term_id || !tab.xterm) return;
     stopChatPoll();
     stopTermMomentum(tab);
-    resetTouchTransform(tab);
     tab.pendingWriteChunks = [];
     tab.pendingWriteBytes = 0;
     tab.pendingWriteFirstAt = 0;
@@ -15460,7 +15357,6 @@ try {
       fitAddon: null,
       paneEl: null,
       vpEl: null,
-      rowsEl: null,
       writeQueue: Promise.resolve(),
       pendingInputStr: "",
       writeInFlight: false,
@@ -16097,50 +15993,6 @@ try {
       tab.xterm.clear();
       if (tab.state === "running") enqueueTermWrite(tab, "\x0c");
       tab.xterm.focus();
-    }
-  });
-  const TERM_COMPOSE_COLLAPSED_KEY = "agycircuit.term-compose-collapsed";
-  let termComposeCollapsed = false;
-  try { termComposeCollapsed = localStorage.getItem(TERM_COMPOSE_COLLAPSED_KEY) === "true"; } catch {}
-
-  function applyTermComposeCollapsed(collapsed, { focusInput = false, persist = true } = {}) {
-    termComposeCollapsed = Boolean(collapsed);
-    const bar = $("term-compose-bar");
-    const toggle = $("term-compose-toggle");
-    const input = $("term-compose-input");
-    if (bar) bar.dataset.collapsed = String(termComposeCollapsed);
-    if (toggle) {
-      toggle.setAttribute("aria-expanded", String(!termComposeCollapsed));
-      toggle.setAttribute("aria-label", termComposeCollapsed ? "展开输入框" : "收纳输入框");
-      toggle.title = termComposeCollapsed ? "展开输入框" : "收纳输入框";
-      toggle.textContent = termComposeCollapsed ? "▴ 展开输入框" : "▾";
-    }
-    if (persist) {
-      try { localStorage.setItem(TERM_COMPOSE_COLLAPSED_KEY, String(termComposeCollapsed)); } catch {}
-    }
-    if (termComposeCollapsed) {
-      if (input && document.activeElement === input) input.blur();
-    } else if (focusInput && input) {
-      requestAnimationFrame(() => input.focus());
-    }
-    if (chatViewOpen) requestAnimationFrame(() => fitActiveTerminal(false));
-  }
-  applyTermComposeCollapsed(termComposeCollapsed, { persist: false });
-
-  $("term-compose-toggle")?.addEventListener("click", () => {
-    applyTermComposeCollapsed(!termComposeCollapsed, { focusInput: termComposeCollapsed });
-  });
-  $("term-compose-send")?.addEventListener("click", () => submitTermComposeInput());
-  $("term-compose-input")?.addEventListener("input", ev => {
-    const el = ev.currentTarget;
-    el.style.height = "auto";
-    el.style.height = Math.min(96, Math.max(36, el.scrollHeight)) + "px";
-  });
-  $("term-compose-input")?.addEventListener("keydown", ev => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      ev.preventDefault();
-      submitTermComposeInput();
     }
   });
   $("btn-chat-close")?.addEventListener("click", () => {
